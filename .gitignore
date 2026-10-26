@@ -1,0 +1,14 @@
+bin/
+obj/
+*.user
+.vs/
+.vscode/
+.idea/
+*.swp
+
+# local node state and wallets
+data/
+*.db
+*.db-shm
+*.db-wal
+wallet/
