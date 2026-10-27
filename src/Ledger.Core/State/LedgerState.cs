@@ -1,3 +1,4 @@
+using Ledger.Core.Crypto;
 using Ledger.Core.Domain;
 
 namespace Ledger.Core.State;
@@ -10,29 +11,37 @@ public sealed class LedgerState
 {
     private readonly Dictionary<string, Asset> _assets = new();
 
-    public LedgerState(string operatorId)
+    public LedgerState(string operatorKey)
     {
-        OperatorId = operatorId;
+        OperatorKey = operatorKey;
     }
 
-    public string OperatorId { get; }
+    /// <summary>Public key of the parking operator, the only party allowed to issue.</summary>
+    public string OperatorKey { get; }
 
     public IEnumerable<Asset> Assets => _assets.Values.Select(a => a.Clone());
 
     public Asset? Get(string assetId) =>
         _assets.TryGetValue(assetId, out var asset) ? asset.Clone() : null;
 
-    public ApplyResult Validate(Operation op, string actor)
+    public ApplyResult Validate(SignedOperation signed)
     {
+        if (!signed.IsSigned)
+            return ApplyResult.Reject("missing signature");
+        if (!signed.HasValidSignature())
+            return ApplyResult.Reject("invalid signature");
+
+        var op = signed.Op;
+        var signer = signed.Signer!;
         switch (op.Type)
         {
             case OperationType.Issue:
-                if (actor != OperatorId)
+                if (signer != OperatorKey)
                     return ApplyResult.Reject("only the parking operator can issue reservations");
                 if (_assets.ContainsKey(op.AssetId))
                     return ApplyResult.Reject("asset already exists");
-                if (string.IsNullOrWhiteSpace(op.To))
-                    return ApplyResult.Reject("recipient is required");
+                if (!KeyPair.IsValidPublicKey(op.To))
+                    return ApplyResult.Reject("recipient is not a valid public key");
                 return ApplyResult.Ok;
 
             case OperationType.Transfer:
@@ -41,14 +50,14 @@ public sealed class LedgerState
                     return ApplyResult.Reject("asset not found");
                 if (asset.Status == AssetStatus.Redeemed)
                     return ApplyResult.Reject("asset already redeemed");
-                if (actor != asset.Owner)
-                    return ApplyResult.Reject("caller is not the current owner");
+                if (signer != asset.Owner)
+                    return ApplyResult.Reject("signer is not the current owner");
                 if (op.From != asset.Owner)
                     return ApplyResult.Reject("operation sender is not the current owner");
                 if (op.Type == OperationType.Transfer)
                 {
-                    if (string.IsNullOrWhiteSpace(op.To))
-                        return ApplyResult.Reject("recipient is required");
+                    if (!KeyPair.IsValidPublicKey(op.To))
+                        return ApplyResult.Reject("recipient is not a valid public key");
                     if (op.To == asset.Owner)
                         return ApplyResult.Reject("recipient already owns the asset");
                 }
@@ -59,12 +68,13 @@ public sealed class LedgerState
         }
     }
 
-    public ApplyResult Apply(Operation op, string actor)
+    public ApplyResult Apply(SignedOperation signed)
     {
-        var result = Validate(op, actor);
+        var result = Validate(signed);
         if (!result.Accepted)
             return result;
 
+        var op = signed.Op;
         switch (op.Type)
         {
             case OperationType.Issue:

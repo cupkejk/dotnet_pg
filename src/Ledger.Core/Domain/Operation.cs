@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text;
+
 namespace Ledger.Core.Domain;
 
 public sealed record Operation
@@ -41,7 +44,28 @@ public sealed record Operation
         Timestamp = Now()
     };
 
+    /// <summary>
+    /// Exact bytes covered by the signature. Field order is fixed so every
+    /// party computes the same message.
+    /// </summary>
+    public byte[] CanonicalBytes()
+    {
+        var fields = new[]
+        {
+            "parking-ledger/v1",
+            OpId,
+            Type.ToString().ToUpperInvariant(),
+            AssetId,
+            From ?? "",
+            To ?? "",
+            Spot ?? "",
+            Date ?? "",
+            Timestamp
+        };
+        return Encoding.UTF8.GetBytes(string.Join('\n', fields));
+    }
+
     private static string NewId() => Guid.NewGuid().ToString();
 
-    private static string Now() => DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
+    private static string Now() => DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
 }
