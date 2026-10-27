@@ -10,6 +10,7 @@ public sealed record Operation
     public required string AssetId { get; init; }
     public string? From { get; init; }
     public string? To { get; init; }
+    public long Nonce { get; init; }
     public string? Spot { get; init; }
     public string? Date { get; init; }
     public required string Timestamp { get; init; }
@@ -25,22 +26,24 @@ public sealed record Operation
         Timestamp = Now()
     };
 
-    public static Operation Transfer(string assetId, string from, string to) => new()
+    public static Operation Transfer(string assetId, string from, string to, long nonce) => new()
     {
         OpId = NewId(),
         Type = OperationType.Transfer,
         AssetId = assetId,
         From = from,
         To = to,
+        Nonce = nonce,
         Timestamp = Now()
     };
 
-    public static Operation Redeem(string assetId, string owner) => new()
+    public static Operation Redeem(string assetId, string owner, long nonce) => new()
     {
         OpId = NewId(),
         Type = OperationType.Redeem,
         AssetId = assetId,
         From = owner,
+        Nonce = nonce,
         Timestamp = Now()
     };
 
@@ -58,6 +61,7 @@ public sealed record Operation
             AssetId,
             From ?? "",
             To ?? "",
+            Nonce.ToString(CultureInfo.InvariantCulture),
             Spot ?? "",
             Date ?? "",
             Timestamp

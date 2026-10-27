@@ -10,6 +10,7 @@ namespace Ledger.Core.State;
 public sealed class LedgerState
 {
     private readonly Dictionary<string, Asset> _assets = new();
+    private readonly HashSet<string> _appliedOps = new();
 
     public LedgerState(string operatorKey)
     {
@@ -24,6 +25,8 @@ public sealed class LedgerState
     public Asset? Get(string assetId) =>
         _assets.TryGetValue(assetId, out var asset) ? asset.Clone() : null;
 
+    public bool IsApplied(string opId) => _appliedOps.Contains(opId);
+
     public ApplyResult Validate(SignedOperation signed)
     {
         if (!signed.IsSigned)
@@ -33,6 +36,9 @@ public sealed class LedgerState
 
         var op = signed.Op;
         var signer = signed.Signer!;
+        if (_appliedOps.Contains(op.OpId))
+            return ApplyResult.Reject("operation already executed (replay)");
+
         switch (op.Type)
         {
             case OperationType.Issue:
@@ -42,6 +48,8 @@ public sealed class LedgerState
                     return ApplyResult.Reject("asset already exists");
                 if (!KeyPair.IsValidPublicKey(op.To))
                     return ApplyResult.Reject("recipient is not a valid public key");
+                if (op.Nonce != 0)
+                    return ApplyResult.Reject("issue must use nonce 0");
                 return ApplyResult.Ok;
 
             case OperationType.Transfer:
@@ -54,6 +62,8 @@ public sealed class LedgerState
                     return ApplyResult.Reject("signer is not the current owner");
                 if (op.From != asset.Owner)
                     return ApplyResult.Reject("operation sender is not the current owner");
+                if (op.Nonce != asset.Version)
+                    return ApplyResult.Reject($"stale nonce {op.Nonce}, expected {asset.Version}");
                 if (op.Type == OperationType.Transfer)
                 {
                     if (!KeyPair.IsValidPublicKey(op.To))
@@ -84,16 +94,21 @@ public sealed class LedgerState
                     Owner = op.To!,
                     Status = AssetStatus.Active,
                     Spot = op.Spot,
-                    Date = op.Date
+                    Date = op.Date,
+                    Version = 1
                 };
                 break;
             case OperationType.Transfer:
                 _assets[op.AssetId].Owner = op.To!;
+                _assets[op.AssetId].Version++;
                 break;
             case OperationType.Redeem:
                 _assets[op.AssetId].Status = AssetStatus.Redeemed;
+                _assets[op.AssetId].Version++;
                 break;
         }
+
+        _appliedOps.Add(op.OpId);
 
         return result;
     }
