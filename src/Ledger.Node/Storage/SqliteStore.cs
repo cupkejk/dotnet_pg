@@ -1,0 +1,123 @@
+using Ledger.Core.Domain;
+using Ledger.Core.Log;
+using Microsoft.Data.Sqlite;
+
+namespace Ledger.Node.Storage;
+
+/// <summary>
+/// Durable state of a single node. Every node has its own database file.
+/// </summary>
+public sealed class SqliteStore : IDisposable
+{
+    private readonly SqliteConnection _db;
+    private readonly object _gate = new();
+
+    public SqliteStore(string path)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        _db = new SqliteConnection($"Data Source={path}");
+        _db.Open();
+        Execute("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS log (
+                idx     INTEGER PRIMARY KEY,
+                term    INTEGER NOT NULL,
+                kind    TEXT NOT NULL,
+                payload TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS assets (
+                id         TEXT PRIMARY KEY,
+                owner      TEXT NOT NULL,
+                status     TEXT NOT NULL,
+                spot       TEXT,
+                date       TEXT,
+                version    INTEGER NOT NULL,
+                log_index  INTEGER NOT NULL
+            );
+            """);
+    }
+
+    public long LastIndex()
+    {
+        lock (_gate)
+        {
+            using var cmd = _db.CreateCommand();
+            cmd.CommandText = "SELECT COALESCE(MAX(idx), 0) FROM log";
+            return (long)cmd.ExecuteScalar()!;
+        }
+    }
+
+    public void Append(LogEntry entry)
+    {
+        lock (_gate)
+        {
+            using var cmd = _db.CreateCommand();
+            cmd.CommandText = "INSERT INTO log (idx, term, kind, payload) VALUES ($idx, $term, $kind, $payload)";
+            cmd.Parameters.AddWithValue("$idx", entry.Index);
+            cmd.Parameters.AddWithValue("$term", entry.Term);
+            cmd.Parameters.AddWithValue("$kind", entry.Kind);
+            cmd.Parameters.AddWithValue("$payload", entry.Payload);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<LogEntry> ReadLog(long fromIndex, long toIndex)
+    {
+        lock (_gate)
+        {
+            using var cmd = _db.CreateCommand();
+            cmd.CommandText = "SELECT idx, term, kind, payload FROM log WHERE idx >= $from AND idx <= $to ORDER BY idx";
+            cmd.Parameters.AddWithValue("$from", fromIndex);
+            cmd.Parameters.AddWithValue("$to", toIndex);
+            using var reader = cmd.ExecuteReader();
+            var entries = new List<LogEntry>();
+            while (reader.Read())
+            {
+                entries.Add(new LogEntry
+                {
+                    Index = reader.GetInt64(0),
+                    Term = reader.GetInt64(1),
+                    Kind = reader.GetString(2),
+                    Payload = reader.GetString(3)
+                });
+            }
+            return entries;
+        }
+    }
+
+    public void SaveAsset(Asset asset, long logIndex)
+    {
+        lock (_gate)
+        {
+            using var cmd = _db.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO assets (id, owner, status, spot, date, version, log_index)
+                VALUES ($id, $owner, $status, $spot, $date, $version, $idx)
+                ON CONFLICT(id) DO UPDATE SET owner = $owner, status = $status, version = $version, log_index = $idx
+                """;
+            cmd.Parameters.AddWithValue("$id", asset.Id);
+            cmd.Parameters.AddWithValue("$owner", asset.Owner);
+            cmd.Parameters.AddWithValue("$status", asset.Status.ToString().ToUpperInvariant());
+            cmd.Parameters.AddWithValue("$spot", (object?)asset.Spot ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$date", (object?)asset.Date ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$version", asset.Version);
+            cmd.Parameters.AddWithValue("$idx", logIndex);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>Drops the materialized view; it is rebuilt from the log.</summary>
+    public void ClearMaterialized() => Execute("DELETE FROM assets;");
+
+    private void Execute(string sql)
+    {
+        lock (_gate)
+        {
+            using var cmd = _db.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void Dispose() => _db.Dispose();
+}
