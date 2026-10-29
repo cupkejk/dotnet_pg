@@ -1,6 +1,7 @@
 using Ledger.Core;
 using Ledger.Core.Api;
 using Ledger.Core.Domain;
+using Ledger.Core.State;
 using Ledger.Core.Wallet;
 
 namespace Ledger.Cli.Commands;
@@ -90,6 +91,23 @@ public sealed class AssetCommands(WalletStore wallet, NodeClient node)
             return 1;
         }
         Console.WriteLine(wallet.Describe(asset.Owner));
+        return 0;
+    }
+
+    public async Task<int> HistoryAsync(CliArgs args)
+    {
+        var id = wallet.ResolveAsset(args.Arg(1, "asset id or label"));
+        var asset = await node.GetAssetAsync(id);
+        if (asset is null)
+        {
+            Console.WriteLine($"asset {_print.AssetName(id)} not found on {node.BaseUrl}");
+            return 1;
+        }
+        var history = await node.GetAsync<List<HistoryEntry>>($"/assets/{Uri.EscapeDataString(id)}/history");
+        Console.WriteLine($"history of {_print.AssetName(id)} on {node.BaseUrl}:");
+        _print.History(history);
+        Console.WriteLine("current state:");
+        _print.Asset(asset);
         return 0;
     }
 

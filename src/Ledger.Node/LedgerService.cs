@@ -52,6 +52,12 @@ public sealed class LedgerService
             return _state.Get(id);
     }
 
+    public IReadOnlyList<HistoryEntry> GetHistory(string id)
+    {
+        lock (_gate)
+            return _state.History(id);
+    }
+
     public List<Asset> GetAssets()
     {
         lock (_gate)
@@ -65,9 +71,12 @@ public sealed class LedgerService
             return ApplyResult.Ok;
 
         var op = LedgerJson.Deserialize<SignedOperation>(entry.Payload);
-        var result = _state.Apply(op);
+        var result = _state.Apply(op, entry.Index);
         if (result.Accepted)
+        {
             _store.SaveAsset(_state.Get(op.Op.AssetId)!, entry.Index);
+            _store.SaveHistory(_state.History(op.Op.AssetId)[^1]);
+        }
         return result;
     }
 }

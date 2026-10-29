@@ -154,4 +154,28 @@ public class LedgerStateTests : IDisposable
 
         Assert.Equal(_u.Charlie.PublicKey, _state.Get(id)!.Owner);
     }
+
+    [Fact]
+    public void HistoryContainsAllOperationsInOrder()
+    {
+        var id = Issue(_u.Alice);
+        Transfer(id, _u.Alice, _u.Bob);
+        Transfer(id, _u.Bob, _u.Charlie);
+        Redeem(id, _u.Charlie);
+        Redeem(id, _u.Charlie);
+
+        var history = _state.History(id);
+
+        Assert.Equal(
+            [OperationType.Issue, OperationType.Transfer, OperationType.Transfer, OperationType.Redeem],
+            history.Select(h => h.Type));
+        Assert.Null(history[0].From);
+        Assert.Equal(_u.Alice.PublicKey, history[0].To);
+        Assert.Equal(_u.Alice.PublicKey, history[1].From);
+        Assert.Equal(_u.Bob.PublicKey, history[1].To);
+        Assert.Equal(_u.Bob.PublicKey, history[2].From);
+        Assert.Equal(_u.Charlie.PublicKey, history[2].To);
+        Assert.Equal(_u.Charlie.PublicKey, history[3].From);
+        Assert.Equal(4, history.Select(h => h.OpId).Distinct().Count());
+    }
 }

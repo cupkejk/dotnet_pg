@@ -17,6 +17,7 @@ const string Usage = """
       parking redeem <asset> --as <user>
       parking show <asset>           current state of the reservation
       parking owner <asset>          current owner only
+      parking history <asset>        all ISSUE / TRANSFER / REDEEM operations of the reservation
       parking assets                 list all reservations
 
     signed operations kept in files (replay and conflict tests):
@@ -55,6 +56,7 @@ try
         "submit" => await assets.SubmitAsync(cli),
         "show" => await assets.ShowAsync(cli),
         "owner" => await assets.OwnerAsync(cli),
+        "history" => await assets.HistoryAsync(cli),
         "assets" => await assets.ListAsync(),
         "keygen" => WalletCommands.Keygen(wallet, cli),
         "keys" => WalletCommands.Keys(wallet),

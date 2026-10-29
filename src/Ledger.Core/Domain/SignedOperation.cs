@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Ledger.Core.Crypto;
 
 namespace Ledger.Core.Domain;
@@ -20,6 +21,7 @@ public sealed record SignedOperation
 
     public static SignedOperation Unsigned(Operation op) => new() { Op = op };
 
+    [JsonIgnore]
     public bool IsSigned => !string.IsNullOrEmpty(Signer) && !string.IsNullOrEmpty(Signature);
 
     public bool HasValidSignature() =>

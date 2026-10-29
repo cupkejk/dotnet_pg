@@ -11,6 +11,7 @@ public sealed class LedgerState
 {
     private readonly Dictionary<string, Asset> _assets = new();
     private readonly HashSet<string> _appliedOps = new();
+    private readonly Dictionary<string, List<HistoryEntry>> _history = new();
 
     public LedgerState(string operatorKey)
     {
@@ -24,6 +25,10 @@ public sealed class LedgerState
 
     public Asset? Get(string assetId) =>
         _assets.TryGetValue(assetId, out var asset) ? asset.Clone() : null;
+
+    /// <summary>Chronological list of accepted operations of an asset.</summary>
+    public IReadOnlyList<HistoryEntry> History(string assetId) =>
+        _history.TryGetValue(assetId, out var entries) ? entries.ToList() : [];
 
     public bool IsApplied(string opId) => _appliedOps.Contains(opId);
 
@@ -78,7 +83,7 @@ public sealed class LedgerState
         }
     }
 
-    public ApplyResult Apply(SignedOperation signed)
+    public ApplyResult Apply(SignedOperation signed, long logIndex = 0)
     {
         var result = Validate(signed);
         if (!result.Accepted)
@@ -109,6 +114,22 @@ public sealed class LedgerState
         }
 
         _appliedOps.Add(op.OpId);
+
+        if (!_history.TryGetValue(op.AssetId, out var history))
+            _history[op.AssetId] = history = new List<HistoryEntry>();
+        history.Add(new HistoryEntry
+        {
+            Seq = history.Count + 1,
+            LogIndex = logIndex,
+            OpId = op.OpId,
+            Type = op.Type,
+            AssetId = op.AssetId,
+            From = op.From,
+            To = op.To,
+            Signer = signed.Signer!,
+            Signature = signed.Signature!,
+            Timestamp = op.Timestamp
+        });
 
         return result;
     }

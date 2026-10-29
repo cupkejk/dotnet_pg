@@ -1,5 +1,6 @@
 using Ledger.Core.Domain;
 using Ledger.Core.Log;
+using Ledger.Core.State;
 using Microsoft.Data.Sqlite;
 
 namespace Ledger.Node.Storage;
@@ -23,7 +24,8 @@ public sealed class SqliteStore : IDisposable
                 idx     INTEGER PRIMARY KEY,
                 term    INTEGER NOT NULL,
                 kind    TEXT NOT NULL,
-                payload TEXT NOT NULL
+                payload TEXT NOT NULL,
+                hash    TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS assets (
                 id         TEXT PRIMARY KEY,
@@ -34,6 +36,19 @@ public sealed class SqliteStore : IDisposable
                 version    INTEGER NOT NULL,
                 log_index  INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS history (
+                log_index INTEGER PRIMARY KEY,
+                asset_id  TEXT NOT NULL,
+                seq       INTEGER NOT NULL,
+                op_id     TEXT NOT NULL UNIQUE,
+                type      TEXT NOT NULL,
+                from_key  TEXT,
+                to_key    TEXT,
+                signer    TEXT NOT NULL,
+                signature TEXT NOT NULL,
+                timestamp TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS history_asset ON history (asset_id, seq);
             """);
     }
 
@@ -47,16 +62,32 @@ public sealed class SqliteStore : IDisposable
         }
     }
 
+    /// <summary>Hash of the entry at the given index, or the genesis hash for index 0.</summary>
+    public string HashAt(long index)
+    {
+        if (index <= 0)
+            return LogEntry.GenesisHash;
+        lock (_gate)
+        {
+            using var cmd = _db.CreateCommand();
+            cmd.CommandText = "SELECT hash FROM log WHERE idx = $idx";
+            cmd.Parameters.AddWithValue("$idx", index);
+            return cmd.ExecuteScalar() as string
+                ?? throw new InvalidOperationException($"no log entry {index}");
+        }
+    }
+
     public void Append(LogEntry entry)
     {
         lock (_gate)
         {
             using var cmd = _db.CreateCommand();
-            cmd.CommandText = "INSERT INTO log (idx, term, kind, payload) VALUES ($idx, $term, $kind, $payload)";
+            cmd.CommandText = "INSERT INTO log (idx, term, kind, payload, hash) VALUES ($idx, $term, $kind, $payload, $hash)";
             cmd.Parameters.AddWithValue("$idx", entry.Index);
             cmd.Parameters.AddWithValue("$term", entry.Term);
             cmd.Parameters.AddWithValue("$kind", entry.Kind);
             cmd.Parameters.AddWithValue("$payload", entry.Payload);
+            cmd.Parameters.AddWithValue("$hash", entry.Hash);
             cmd.ExecuteNonQuery();
         }
     }
@@ -66,7 +97,7 @@ public sealed class SqliteStore : IDisposable
         lock (_gate)
         {
             using var cmd = _db.CreateCommand();
-            cmd.CommandText = "SELECT idx, term, kind, payload FROM log WHERE idx >= $from AND idx <= $to ORDER BY idx";
+            cmd.CommandText = "SELECT idx, term, kind, payload, hash FROM log WHERE idx >= $from AND idx <= $to ORDER BY idx";
             cmd.Parameters.AddWithValue("$from", fromIndex);
             cmd.Parameters.AddWithValue("$to", toIndex);
             using var reader = cmd.ExecuteReader();
@@ -78,7 +109,8 @@ public sealed class SqliteStore : IDisposable
                     Index = reader.GetInt64(0),
                     Term = reader.GetInt64(1),
                     Kind = reader.GetString(2),
-                    Payload = reader.GetString(3)
+                    Payload = reader.GetString(3),
+                    Hash = reader.GetString(4)
                 });
             }
             return entries;
@@ -106,8 +138,31 @@ public sealed class SqliteStore : IDisposable
         }
     }
 
-    /// <summary>Drops the materialized view; it is rebuilt from the log.</summary>
-    public void ClearMaterialized() => Execute("DELETE FROM assets;");
+    public void SaveHistory(HistoryEntry entry)
+    {
+        lock (_gate)
+        {
+            using var cmd = _db.CreateCommand();
+            cmd.CommandText = """
+                INSERT OR REPLACE INTO history (log_index, asset_id, seq, op_id, type, from_key, to_key, signer, signature, timestamp)
+                VALUES ($idx, $asset, $seq, $op, $type, $from, $to, $signer, $sig, $ts)
+                """;
+            cmd.Parameters.AddWithValue("$idx", entry.LogIndex);
+            cmd.Parameters.AddWithValue("$asset", entry.AssetId);
+            cmd.Parameters.AddWithValue("$seq", entry.Seq);
+            cmd.Parameters.AddWithValue("$op", entry.OpId);
+            cmd.Parameters.AddWithValue("$type", entry.Type.ToString().ToUpperInvariant());
+            cmd.Parameters.AddWithValue("$from", (object?)entry.From ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$to", (object?)entry.To ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$signer", entry.Signer);
+            cmd.Parameters.AddWithValue("$sig", entry.Signature);
+            cmd.Parameters.AddWithValue("$ts", entry.Timestamp);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>Drops the materialized views; they are rebuilt from the log.</summary>
+    public void ClearMaterialized() => Execute("DELETE FROM assets; DELETE FROM history;");
 
     private void Execute(string sql)
     {

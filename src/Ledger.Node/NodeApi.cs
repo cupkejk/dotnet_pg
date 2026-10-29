@@ -27,6 +27,8 @@ public sealed class NodeApi
         server.Map("GET", "/assets", _ => Response.Ok(_ledger.GetAssets()));
         server.Map("GET", "/assets/{id}", GetAsset);
         server.Map("GET", "/assets/{id}/owner", GetOwner);
+        server.Map("GET", "/assets/{id}/history", GetHistory);
+        server.Map("GET", "/log", GetLog);
         server.Map("GET", "/status", _ => Response.Ok(new
         {
             node = _options.Id,
@@ -53,13 +55,8 @@ public sealed class NodeApi
             if (!check.Accepted)
                 return Reply(400, OperationResponse.Rejected, op, check.Reason);
 
-            var entry = new LogEntry
-            {
-                Index = _store.LastIndex() + 1,
-                Term = 0,
-                Kind = LogEntry.OperationKind,
-                Payload = LedgerJson.Serialize(op)
-            };
+            var index = _store.LastIndex() + 1;
+            var entry = LogEntry.Create(index, 0, LogEntry.OperationKind, LedgerJson.Serialize(op), _store.HashAt(index - 1));
             _store.Append(entry);
             var result = _ledger.Apply(entry);
             return result.Accepted
@@ -87,6 +84,22 @@ public sealed class NodeApi
     {
         var asset = _ledger.GetAsset(request.RouteValues["id"]);
         return asset is null ? Response.NotFound("asset not found") : Response.Ok(asset);
+    }
+
+    private Response GetHistory(Request request)
+    {
+        var id = request.RouteValues["id"];
+        return _ledger.GetAsset(id) is null
+            ? Response.NotFound("asset not found")
+            : Response.Ok(_ledger.GetHistory(id));
+    }
+
+    /// <summary>Raw signed log with hashes, for independent verification.</summary>
+    private Response GetLog(Request request)
+    {
+        var from = request.Query.TryGetValue("from", out var f) ? long.Parse(f) : 1;
+        var to = request.Query.TryGetValue("to", out var t) ? long.Parse(t) : _ledger.LastApplied;
+        return Response.Ok(_store.ReadLog(from, Math.Min(to, _ledger.LastApplied)));
     }
 
     private Response GetOwner(Request request)

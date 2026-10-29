@@ -1,5 +1,6 @@
 using Ledger.Core.Api;
 using Ledger.Core.Domain;
+using Ledger.Core.State;
 using Ledger.Core.Wallet;
 
 namespace Ledger.Cli;
@@ -20,6 +21,19 @@ public sealed class Printer(WalletStore wallet)
         if (asset.Spot is not null || asset.Date is not null)
             Console.WriteLine($"  spot:    {asset.Spot ?? "-"} on {asset.Date ?? "-"}");
         Console.WriteLine($"  version: {asset.Version}");
+    }
+
+    public void History(IReadOnlyList<HistoryEntry> history)
+    {
+        foreach (var e in history)
+        {
+            Console.WriteLine($"  {e.Seq}. {e.Type.ToString().ToUpperInvariant(),-8} log #{e.LogIndex}  {e.Timestamp}");
+            Console.WriteLine($"     op id:  {e.OpId}");
+            Console.WriteLine($"     asset:  {e.AssetId}");
+            Console.WriteLine($"     from:   {wallet.Describe(e.From)}");
+            Console.WriteLine($"     to:     {wallet.Describe(e.To)}");
+            Console.WriteLine($"     signer: {wallet.Describe(e.Signer)}");
+        }
     }
 
     public int Result(OperationResponse result, string what)
