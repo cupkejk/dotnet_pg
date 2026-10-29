@@ -73,6 +73,30 @@ public sealed class WalletStore
         return name is null ? $"key:{fingerprint}" : $"{name} (key:{fingerprint})";
     }
 
+    /// <summary>Remembers a short local label (e.g. A1) for an asset id.</summary>
+    public void SetLabel(string label, string assetId)
+    {
+        var labels = Labels();
+        labels[label.ToUpperInvariant()] = assetId;
+        System.IO.Directory.CreateDirectory(Directory);
+        File.WriteAllText(Path.Combine(Directory, LabelsFile), LedgerJson.Serialize(labels, indented: true));
+    }
+
+    public Dictionary<string, string> Labels()
+    {
+        var path = Path.Combine(Directory, LabelsFile);
+        return File.Exists(path)
+            ? LedgerJson.Deserialize<Dictionary<string, string>>(File.ReadAllText(path))
+            : new Dictionary<string, string>();
+    }
+
+    /// <summary>Accepts a label (A1) or a raw asset id.</summary>
+    public string ResolveAsset(string labelOrId) =>
+        Labels().TryGetValue(labelOrId.ToUpperInvariant(), out var id) ? id : labelOrId;
+
+    public string? LabelOf(string assetId) =>
+        Labels().FirstOrDefault(l => l.Value == assetId).Key;
+
     private WalletFile Read(string name)
     {
         var path = KeyPath(name);

@@ -1,6 +1,6 @@
 using Ledger.Core.Domain;
 
-namespace Ledger.Node;
+namespace Ledger.Core.Api;
 
 public sealed record OperationResponse
 {
