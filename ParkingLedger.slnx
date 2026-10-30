@@ -3,6 +3,7 @@
     <Project Path="src/Ledger.Cli/Ledger.Cli.csproj" />
     <Project Path="src/Ledger.Core/Ledger.Core.csproj" />
     <Project Path="src/Ledger.Node/Ledger.Node.csproj" />
+    <Project Path="src/Ledger.Verifier/Ledger.Verifier.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Ledger.Tests/Ledger.Tests.csproj" />
