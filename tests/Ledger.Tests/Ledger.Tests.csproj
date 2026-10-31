@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Ledger.Core\Ledger.Core.csproj" />
+    <ProjectReference Include="..\..\src\Ledger.Node\Ledger.Node.csproj" />
     <ProjectReference Include="..\..\src\Ledger.Verifier\Ledger.Verifier.csproj" />
   </ItemGroup>
 

@@ -1,6 +1,7 @@
 using Ledger.Core.Domain;
 using Ledger.Core.Log;
 using Ledger.Core.State;
+using Ledger.Node.Raft;
 using Microsoft.Data.Sqlite;
 
 namespace Ledger.Node.Storage;
@@ -8,7 +9,7 @@ namespace Ledger.Node.Storage;
 /// <summary>
 /// Durable state of a single node. Every node has its own database file.
 /// </summary>
-public sealed class SqliteStore : IDisposable
+public sealed class SqliteStore : IRaftStorage, IDisposable
 {
     private readonly SqliteConnection _db;
     private readonly object _gate = new();
@@ -20,6 +21,10 @@ public sealed class SqliteStore : IDisposable
         _db.Open();
         Execute("""
             PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS meta (
+                key   TEXT PRIMARY KEY,
+                value TEXT
+            );
             CREATE TABLE IF NOT EXISTS log (
                 idx     INTEGER PRIMARY KEY,
                 term    INTEGER NOT NULL,
@@ -52,6 +57,48 @@ public sealed class SqliteStore : IDisposable
             """);
     }
 
+    public (long Term, string? VotedFor) LoadVote()
+    {
+        var term = GetMeta("currentTerm");
+        return (term is null ? 0 : long.Parse(term), GetMeta("votedFor"));
+    }
+
+    public void SaveVote(long term, string? votedFor)
+    {
+        lock (_gate)
+        {
+            using var tx = _db.BeginTransaction();
+            SetMeta("currentTerm", term.ToString(), tx);
+            SetMeta("votedFor", votedFor, tx);
+            tx.Commit();
+        }
+    }
+
+    public long TermAt(long index)
+    {
+        if (index <= 0)
+            return 0;
+        lock (_gate)
+        {
+            using var cmd = _db.CreateCommand();
+            cmd.CommandText = "SELECT term FROM log WHERE idx = $idx";
+            cmd.Parameters.AddWithValue("$idx", index);
+            return cmd.ExecuteScalar() as long?
+                ?? throw new InvalidOperationException($"no log entry {index}");
+        }
+    }
+
+    public void TruncateFrom(long index)
+    {
+        lock (_gate)
+        {
+            using var cmd = _db.CreateCommand();
+            cmd.CommandText = "DELETE FROM log WHERE idx >= $idx";
+            cmd.Parameters.AddWithValue("$idx", index);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     public long LastIndex()
     {
         lock (_gate)
@@ -77,18 +124,26 @@ public sealed class SqliteStore : IDisposable
         }
     }
 
-    public void Append(LogEntry entry)
+    public void Append(LogEntry entry) => Append([entry]);
+
+    public void Append(IReadOnlyList<LogEntry> entries)
     {
         lock (_gate)
         {
-            using var cmd = _db.CreateCommand();
-            cmd.CommandText = "INSERT INTO log (idx, term, kind, payload, hash) VALUES ($idx, $term, $kind, $payload, $hash)";
-            cmd.Parameters.AddWithValue("$idx", entry.Index);
-            cmd.Parameters.AddWithValue("$term", entry.Term);
-            cmd.Parameters.AddWithValue("$kind", entry.Kind);
-            cmd.Parameters.AddWithValue("$payload", entry.Payload);
-            cmd.Parameters.AddWithValue("$hash", entry.Hash);
-            cmd.ExecuteNonQuery();
+            using var tx = _db.BeginTransaction();
+            foreach (var entry in entries)
+            {
+                using var cmd = _db.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "INSERT INTO log (idx, term, kind, payload, hash) VALUES ($idx, $term, $kind, $payload, $hash)";
+                cmd.Parameters.AddWithValue("$idx", entry.Index);
+                cmd.Parameters.AddWithValue("$term", entry.Term);
+                cmd.Parameters.AddWithValue("$kind", entry.Kind);
+                cmd.Parameters.AddWithValue("$payload", entry.Payload);
+                cmd.Parameters.AddWithValue("$hash", entry.Hash);
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
         }
     }
 
@@ -163,6 +218,27 @@ public sealed class SqliteStore : IDisposable
 
     /// <summary>Drops the materialized views; they are rebuilt from the log.</summary>
     public void ClearMaterialized() => Execute("DELETE FROM assets; DELETE FROM history;");
+
+    private string? GetMeta(string key)
+    {
+        lock (_gate)
+        {
+            using var cmd = _db.CreateCommand();
+            cmd.CommandText = "SELECT value FROM meta WHERE key = $key";
+            cmd.Parameters.AddWithValue("$key", key);
+            return cmd.ExecuteScalar() as string;
+        }
+    }
+
+    private void SetMeta(string key, string? value, SqliteTransaction tx)
+    {
+        using var cmd = _db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "INSERT INTO meta (key, value) VALUES ($key, $value) ON CONFLICT(key) DO UPDATE SET value = $value";
+        cmd.Parameters.AddWithValue("$key", key);
+        cmd.Parameters.AddWithValue("$value", (object?)value ?? DBNull.Value);
+        cmd.ExecuteNonQuery();
+    }
 
     private void Execute(string sql)
     {
