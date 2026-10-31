@@ -35,6 +35,7 @@ public sealed class RaftNode
     private readonly HashSet<string> _votes = new();
     private readonly Dictionary<long, (long Term, TaskCompletionSource<ApplyResult?> Done)> _waiters = new();
 
+    private bool _stopped;
     private long _currentTerm;
     private string? _votedFor;
     private long _commitIndex;
@@ -79,8 +80,16 @@ public sealed class RaftNode
         }
     }
 
+    /// <summary>Stops all activity; pending RPC replies are ignored afterwards.</summary>
+    public void Stop()
+    {
+        lock (_gate)
+            _stopped = true;
+    }
+
     public async Task RunAsync(CancellationToken ct)
     {
+        await using var stop = ct.Register(Stop);
         while (!ct.IsCancellationRequested)
         {
             try
@@ -95,6 +104,8 @@ public sealed class RaftNode
             var now = DateTime.UtcNow;
             lock (_gate)
             {
+                if (_stopped)
+                    break;
                 if (Role == RaftRole.Leader)
                 {
                     if (now >= _nextHeartbeat)
@@ -121,7 +132,7 @@ public sealed class RaftNode
         TaskCompletionSource<ApplyResult?> done;
         lock (_gate)
         {
-            if (Role != RaftRole.Leader)
+            if (_stopped || Role != RaftRole.Leader)
                 return new SubmitResult(SubmitOutcome.NotLeader, 0, null, LeaderId);
 
             index = AppendLocal(kind, payload);
@@ -146,10 +157,12 @@ public sealed class RaftNode
         }
     }
 
-    public VoteResponse HandleRequestVote(VoteRequest request)
+    public VoteResponse? HandleRequestVote(VoteRequest request)
     {
         lock (_gate)
         {
+            if (_stopped)
+                return null;
             if (request.Term < _currentTerm)
                 return new VoteResponse(_currentTerm, false);
             if (request.Term > _currentTerm)
@@ -171,10 +184,12 @@ public sealed class RaftNode
         }
     }
 
-    public AppendResponse HandleAppendEntries(AppendRequest request)
+    public AppendResponse? HandleAppendEntries(AppendRequest request)
     {
         lock (_gate)
         {
+            if (_stopped)
+                return null;
             if (request.Term < _currentTerm)
                 return new AppendResponse(_currentTerm, false, 0, 0);
             if (request.Term > _currentTerm || Role != RaftRole.Follower)
@@ -265,6 +280,8 @@ public sealed class RaftNode
 
         lock (_gate)
         {
+            if (_stopped)
+                return;
             if (response.Term > _currentTerm)
             {
                 BecomeFollower(response.Term, null);
@@ -334,7 +351,7 @@ public sealed class RaftNode
                 AppendRequest request;
                 lock (_gate)
                 {
-                    if (Role != RaftRole.Leader)
+                    if (_stopped || Role != RaftRole.Leader)
                         return;
                     var next = _nextIndex[peer];
                     var last = _storage.LastIndex();
@@ -352,6 +369,8 @@ public sealed class RaftNode
 
                 lock (_gate)
                 {
+                    if (_stopped)
+                        return;
                     if (response.Term > _currentTerm)
                     {
                         BecomeFollower(response.Term, null);
@@ -371,7 +390,8 @@ public sealed class RaftNode
                         _nextIndex[peer] = Math.Max(1, Math.Min(_nextIndex[peer] - 1, response.ConflictIndex));
                     }
 
-                    if (_nextIndex[peer] > _storage.LastIndex())
+                    // Keep going while the peer is behind or has not yet heard the latest commit index.
+                    if (_nextIndex[peer] > _storage.LastIndex() && request.LeaderCommit >= _commitIndex)
                         return;
                 }
             }
@@ -394,6 +414,7 @@ public sealed class RaftNode
             {
                 _commitIndex = n;
                 ApplyCommitted();
+                ReplicateToAll();
                 break;
             }
         }

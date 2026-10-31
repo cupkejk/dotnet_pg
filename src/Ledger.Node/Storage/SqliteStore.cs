@@ -250,5 +250,9 @@ public sealed class SqliteStore : IRaftStorage, IDisposable
         }
     }
 
-    public void Dispose() => _db.Dispose();
+    public void Dispose()
+    {
+        lock (_gate)
+            _db.Dispose();
+    }
 }

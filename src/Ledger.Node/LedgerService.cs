@@ -2,14 +2,16 @@ using Ledger.Core;
 using Ledger.Core.Domain;
 using Ledger.Core.Log;
 using Ledger.Core.State;
+using Ledger.Node.Raft;
 using Ledger.Node.Storage;
 
 namespace Ledger.Node;
 
 /// <summary>
-/// Applies log entries to the in-memory state and keeps the SQLite view in sync.
+/// Applies committed log entries to the in-memory state and keeps the SQLite
+/// view in sync. Entries reach it only through Raft, in log order.
 /// </summary>
-public sealed class LedgerService
+public sealed class LedgerService : IRaftStateMachine
 {
     private readonly object _gate = new();
     private readonly SqliteStore _store;
@@ -23,15 +25,14 @@ public sealed class LedgerService
 
     public long LastApplied { get; private set; }
 
-    /// <summary>Replays the persisted log after a restart.</summary>
-    public void Rebuild()
+    /// <summary>
+    /// Starts from an empty view; Raft re-applies committed entries once the
+    /// commit index is known again.
+    /// </summary>
+    public void Reset()
     {
         lock (_gate)
-        {
             _store.ClearMaterialized();
-            foreach (var entry in _store.ReadLog(1, _store.LastIndex()))
-                ApplyLocked(entry);
-        }
     }
 
     public ApplyResult Validate(SignedOperation op)

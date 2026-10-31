@@ -1,5 +1,6 @@
 using Ledger.Node;
 using Ledger.Node.Http;
+using Ledger.Node.Raft;
 using Ledger.Node.Storage;
 
 NodeOptions options;
@@ -10,7 +11,7 @@ try
 catch (Exception e)
 {
     Console.Error.WriteLine(e.Message);
-    Console.Error.WriteLine("usage: Ledger.Node --id A --port 5001 --operator-key <key|@file> [--data dir]");
+    Console.Error.WriteLine("usage: Ledger.Node --id A --port 5001 --operator-key <key|@file> [--data dir] [--peers B=http://127.0.0.1:5002,C=http://127.0.0.1:5003]");
     return 1;
 }
 
@@ -23,11 +24,20 @@ Console.CancelKeyPress += (_, e) =>
 
 using var store = new SqliteStore(options.DatabasePath);
 var ledger = new LedgerService(options.OperatorKey, store);
-ledger.Rebuild();
+ledger.Reset();
+
+var raft = new RaftNode(
+    options.Id,
+    options.Peers.Keys.ToList(),
+    store,
+    new HttpRaftTransport(options.Id, options.Peers),
+    ledger,
+    log: message => Console.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [{options.Id}] {message}"));
 
 using var server = new HttpServer(options.Port);
-new NodeApi(options, ledger, store).MapRoutes(server);
+new NodeApi(options, ledger, store, raft).MapRoutes(server);
 
-Console.WriteLine($"node {options.Id} listening on http://127.0.0.1:{options.Port} (data: {options.DataDir})");
-await server.RunAsync(cts.Token);
+var peers = options.Peers.Count == 0 ? "none" : string.Join(", ", options.Peers.Select(p => $"{p.Key}={p.Value}"));
+Console.WriteLine($"node {options.Id} listening on {options.Url} (data: {options.DataDir}, peers: {peers})");
+await Task.WhenAll(server.RunAsync(cts.Token), raft.RunAsync(cts.Token));
 return 0;

@@ -3,22 +3,26 @@ using Ledger.Core.Api;
 using Ledger.Core.Domain;
 using Ledger.Core.Log;
 using Ledger.Node.Http;
+using Ledger.Node.Raft;
 using Ledger.Node.Storage;
 
 namespace Ledger.Node;
 
 public sealed class NodeApi
 {
+    private static readonly TimeSpan CommitTimeout = TimeSpan.FromSeconds(5);
+
     private readonly NodeOptions _options;
     private readonly LedgerService _ledger;
     private readonly SqliteStore _store;
-    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly RaftNode _raft;
 
-    public NodeApi(NodeOptions options, LedgerService ledger, SqliteStore store)
+    public NodeApi(NodeOptions options, LedgerService ledger, SqliteStore store, RaftNode raft)
     {
         _options = options;
         _ledger = ledger;
         _store = store;
+        _raft = raft;
     }
 
     public void MapRoutes(HttpServer server)
@@ -29,11 +33,10 @@ public sealed class NodeApi
         server.Map("GET", "/assets/{id}/owner", GetOwner);
         server.Map("GET", "/assets/{id}/history", GetHistory);
         server.Map("GET", "/log", GetLog);
-        server.Map("GET", "/status", _ => Response.Ok(new
-        {
-            node = _options.Id,
-            lastApplied = _ledger.LastApplied
-        }));
+        server.Map("GET", "/status", _ => Response.Ok(_raft.Status()));
+
+        server.Map("POST", "/raft/vote", r => Response.Ok(_raft.HandleRequestVote(r.ReadJson<VoteRequest>())));
+        server.Map("POST", "/raft/append", r => Response.Ok(_raft.HandleAppendEntries(r.ReadJson<AppendRequest>())));
     }
 
     private async Task<Response> SubmitAsync(Request request)
@@ -48,25 +51,32 @@ public sealed class NodeApi
             return Response.BadRequest($"malformed operation: {e.Message}");
         }
 
-        await _writeLock.WaitAsync();
-        try
+        if (_raft.Role != RaftRole.Leader)
         {
-            var check = _ledger.Validate(op);
-            if (!check.Accepted)
-                return Reply(400, OperationResponse.Rejected, op, check.Reason);
+            var leader = _raft.LeaderId is null ? "unknown" : $"{_raft.LeaderId}";
+            return Reply(503, OperationResponse.Failed, op, $"node {_options.Id} is not the leader (leader: {leader})");
+        }
 
-            var index = _store.LastIndex() + 1;
-            var entry = LogEntry.Create(index, 0, LogEntry.OperationKind, LedgerJson.Serialize(op), _store.HashAt(index - 1));
-            _store.Append(entry);
-            var result = _ledger.Apply(entry);
-            return result.Accepted
-                ? Reply(200, OperationResponse.Success, op, null, entry.Index)
-                : Reply(400, OperationResponse.Rejected, op, result.Reason, entry.Index);
-        }
-        finally
+        // Cheap early rejection against the current state; the final decision
+        // is made when the committed entry is applied in log order.
+        var check = _ledger.Validate(op);
+        if (!check.Accepted)
+            return Reply(400, OperationResponse.Rejected, op, check.Reason);
+
+        var result = await _raft.SubmitAsync(LogEntry.OperationKind, LedgerJson.Serialize(op), CommitTimeout);
+        return result.Outcome switch
         {
-            _writeLock.Release();
-        }
+            SubmitOutcome.Committed when result.Result!.Accepted =>
+                Reply(200, OperationResponse.Success, op, null, result.Index),
+            SubmitOutcome.Committed =>
+                Reply(400, OperationResponse.Rejected, op, result.Result!.Reason, result.Index),
+            SubmitOutcome.NotLeader =>
+                Reply(503, OperationResponse.Failed, op, $"node {_options.Id} lost leadership (leader: {result.LeaderId ?? "unknown"})"),
+            SubmitOutcome.Lost =>
+                Reply(409, OperationResponse.Failed, op, "entry was discarded by the cluster after a leader change", result.Index),
+            _ =>
+                Reply(503, OperationResponse.Failed, op, "not committed in time: no majority of nodes reachable", result.Index)
+        };
     }
 
     private Response Reply(int code, string status, SignedOperation op, string? reason, long? index = null) =>
@@ -94,7 +104,7 @@ public sealed class NodeApi
             : Response.Ok(_ledger.GetHistory(id));
     }
 
-    /// <summary>Raw signed log with hashes, for independent verification.</summary>
+    /// <summary>Raw signed log with hashes (applied entries only), for independent verification.</summary>
     private Response GetLog(Request request)
     {
         var from = request.Query.TryGetValue("from", out var f) ? long.Parse(f) : 1;

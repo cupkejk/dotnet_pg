@@ -7,7 +7,12 @@ public sealed record NodeOptions
     public required string DataDir { get; init; }
     public required string OperatorKey { get; init; }
 
+    /// <summary>Other cluster members: node id -> base URL.</summary>
+    public IReadOnlyDictionary<string, string> Peers { get; init; } = new Dictionary<string, string>();
+
     public string DatabasePath => Path.Combine(DataDir, "ledger.db");
+
+    public string Url => $"http://127.0.0.1:{Port}";
 
     public static NodeOptions Parse(string[] args)
     {
@@ -32,7 +37,15 @@ public sealed record NodeOptions
             Id = id,
             Port = int.Parse(Required("port")),
             DataDir = values.GetValueOrDefault("data", Path.Combine("data", id)),
-            OperatorKey = operatorKey
+            OperatorKey = operatorKey,
+            Peers = ParsePeers(values.GetValueOrDefault("peers", ""))
         };
     }
+
+    private static Dictionary<string, string> ParsePeers(string text) =>
+        text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(p => p.Split('=', 2))
+            .ToDictionary(
+                p => p.Length == 2 ? p[0] : throw new ArgumentException($"peer '{p[0]}' must look like B=http://host:port"),
+                p => p[1].TrimEnd('/'));
 }
