@@ -10,7 +10,10 @@ namespace Ledger.Node;
 
 public sealed class NodeApi
 {
+    private const string ForwardedHeader = "X-Forwarded-By";
     private static readonly TimeSpan CommitTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan LeaderWait = TimeSpan.FromSeconds(3);
+    private static readonly HttpClient ForwardClient = new() { Timeout = TimeSpan.FromSeconds(10) };
 
     private readonly NodeOptions _options;
     private readonly LedgerService _ledger;
@@ -52,10 +55,7 @@ public sealed class NodeApi
         }
 
         if (_raft.Role != RaftRole.Leader)
-        {
-            var leader = _raft.LeaderId is null ? "unknown" : $"{_raft.LeaderId}";
-            return Reply(503, OperationResponse.Failed, op, $"node {_options.Id} is not the leader (leader: {leader})");
-        }
+            return await ForwardToLeaderAsync(request, op);
 
         // Cheap early rejection against the current state; the final decision
         // is made when the committed entry is applied in log order.
@@ -77,6 +77,42 @@ public sealed class NodeApi
             _ =>
                 Reply(503, OperationResponse.Failed, op, "not committed in time: no majority of nodes reachable", result.Index)
         };
+    }
+
+    /// <summary>
+    /// Clients may talk to any node; followers pass writes on to the current leader.
+    /// </summary>
+    private async Task<Response> ForwardToLeaderAsync(Request request, SignedOperation op)
+    {
+        if (request.Headers[ForwardedHeader] is { } from)
+            return Reply(503, OperationResponse.Failed, op, $"node {_options.Id} is not the leader (request forwarded by {from})");
+
+        var deadline = DateTime.UtcNow + LeaderWait;
+        while (_raft.LeaderId is null && _raft.Role != RaftRole.Leader && DateTime.UtcNow < deadline)
+            await Task.Delay(100);
+
+        if (_raft.Role == RaftRole.Leader)
+            return await SubmitAsync(request);
+
+        var leader = _raft.LeaderId;
+        if (leader is null || !_options.Peers.TryGetValue(leader, out var url))
+            return Reply(503, OperationResponse.Failed, op, $"node {_options.Id} does not know a leader (election in progress or no majority)");
+
+        try
+        {
+            using var message = new HttpRequestMessage(HttpMethod.Post, url + "/ops")
+            {
+                Content = new StringContent(request.Body, System.Text.Encoding.UTF8, "application/json")
+            };
+            message.Headers.Add(ForwardedHeader, _options.Id);
+            using var response = await ForwardClient.SendAsync(message);
+            var result = LedgerJson.Deserialize<OperationResponse>(await response.Content.ReadAsStringAsync());
+            return new Response((int)response.StatusCode, result with { ForwardedBy = _options.Id });
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+        {
+            return Reply(503, OperationResponse.Failed, op, $"leader {leader} is unreachable from node {_options.Id}");
+        }
     }
 
     private Response Reply(int code, string status, SignedOperation op, string? reason, long? index = null) =>

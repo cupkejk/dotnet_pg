@@ -38,7 +38,12 @@ public sealed class Printer(WalletStore wallet)
 
     public int Result(OperationResponse result, string what)
     {
-        var where = result.Node is null ? "" : $" via node {result.Node}";
+        var where = result switch
+        {
+            { ForwardedBy: not null, Node: not null } => $" via node {result.ForwardedBy} -> leader {result.Node}",
+            { Node: not null } => $" via node {result.Node}",
+            _ => ""
+        };
         var index = result.LogIndex is null ? "" : $", log #{result.LogIndex}";
         Console.WriteLine($"{result.Status}  {what}{where}{index}");
         if (result.Reason is not null)
