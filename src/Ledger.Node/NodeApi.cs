@@ -19,13 +19,15 @@ public sealed class NodeApi
     private readonly LedgerService _ledger;
     private readonly SqliteStore _store;
     private readonly RaftNode _raft;
+    private readonly NetworkGuard _guard;
 
-    public NodeApi(NodeOptions options, LedgerService ledger, SqliteStore store, RaftNode raft)
+    public NodeApi(NodeOptions options, LedgerService ledger, SqliteStore store, RaftNode raft, NetworkGuard guard)
     {
         _options = options;
         _ledger = ledger;
         _store = store;
         _raft = raft;
+        _guard = guard;
     }
 
     public void MapRoutes(HttpServer server)
@@ -38,9 +40,39 @@ public sealed class NodeApi
         server.Map("GET", "/log", GetLog);
         server.Map("GET", "/status", _ => Response.Ok(_raft.Status()));
 
-        server.Map("POST", "/raft/vote", r => Response.Ok(_raft.HandleRequestVote(r.ReadJson<VoteRequest>())));
-        server.Map("POST", "/raft/append", r => Response.Ok(_raft.HandleAppendEntries(r.ReadJson<AppendRequest>())));
+        server.Map("POST", "/raft/vote", r => FromPeer(r, () => _raft.HandleRequestVote(r.ReadJson<VoteRequest>())));
+        server.Map("POST", "/raft/append", r => FromPeer(r, () => _raft.HandleAppendEntries(r.ReadJson<AppendRequest>())));
+
+        server.Map("GET", "/admin/partition", _ => Response.Ok(new { node = _options.Id, blocked = _guard.Blocked }));
+        server.Map("POST", "/admin/partition", BlockPeers);
+        server.Map("DELETE", "/admin/partition", _ =>
+        {
+            _guard.Clear();
+            Console.WriteLine($"[{_options.Id}] partition removed");
+            return Response.Ok(new { node = _options.Id, blocked = _guard.Blocked });
+        });
     }
+
+    private Response FromPeer(Request request, Func<object?> handle)
+    {
+        var peer = request.Headers[HttpRaftTransport.NodeHeader];
+        if (_guard.IsBlocked(peer))
+            return new Response(503, new { error = $"traffic from {peer} is blocked (simulated partition)" });
+        return handle() is { } result ? Response.Ok(result) : new Response(503, new { error = "node stopping" });
+    }
+
+    private Response BlockPeers(Request request)
+    {
+        var body = request.ReadJson<PartitionRequest>();
+        var unknown = body.Block.Where(p => !_options.Peers.ContainsKey(p)).ToList();
+        if (unknown.Count > 0)
+            return Response.BadRequest($"unknown peers: {string.Join(", ", unknown)}");
+        _guard.Block(body.Block);
+        Console.WriteLine($"[{_options.Id}] simulated partition: blocking {string.Join(", ", _guard.Blocked)}");
+        return Response.Ok(new { node = _options.Id, blocked = _guard.Blocked });
+    }
+
+    private sealed record PartitionRequest(List<string> Block);
 
     private async Task<Response> SubmitAsync(Request request)
     {
@@ -97,6 +129,8 @@ public sealed class NodeApi
         var leader = _raft.LeaderId;
         if (leader is null || !_options.Peers.TryGetValue(leader, out var url))
             return Reply(503, OperationResponse.Failed, op, $"node {_options.Id} does not know a leader (election in progress or no majority)");
+        if (_guard.IsBlocked(leader))
+            return Reply(503, OperationResponse.Failed, op, $"leader {leader} is unreachable from node {_options.Id} (partition)");
 
         try
         {

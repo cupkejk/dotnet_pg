@@ -33,6 +33,7 @@ public sealed class RaftNode
     private readonly Dictionary<string, long> _matchIndex = new();
     private readonly HashSet<string> _inFlight = new();
     private readonly HashSet<string> _votes = new();
+    private readonly Dictionary<string, DateTime> _lastContact = new();
     private readonly Dictionary<long, (long Term, TaskCompletionSource<ApplyResult?> Done)> _waiters = new();
 
     private bool _stopped;
@@ -115,7 +116,14 @@ public sealed class RaftNode
                     break;
                 if (Role == RaftRole.Leader)
                 {
-                    if (now >= _nextHeartbeat)
+                    if (!HasRecentQuorum(now))
+                    {
+                        // A leader cut off from the majority cannot commit anything; step down
+                        // so clients see that this side of the partition has no leader.
+                        _log($"term {_currentTerm}: lost contact with majority, stepping down");
+                        BecomeFollower(_currentTerm, _votedFor);
+                    }
+                    else if (now >= _nextHeartbeat)
                     {
                         _nextHeartbeat = now + _options.HeartbeatInterval;
                         ReplicateToAll();
@@ -313,10 +321,12 @@ public sealed class RaftNode
         Role = RaftRole.Leader;
         LeaderId = Id;
         var next = _storage.LastIndex() + 1;
+        var now = DateTime.UtcNow;
         foreach (var peer in Peers)
         {
             _nextIndex[peer] = next;
             _matchIndex[peer] = 0;
+            _lastContact[peer] = now;
         }
         _log($"term {_currentTerm}: became LEADER");
 
@@ -391,6 +401,7 @@ public sealed class RaftNode
                     if (Role != RaftRole.Leader || _currentTerm != request.Term)
                         return;
 
+                    _lastContact[peer] = DateTime.UtcNow;
                     if (response.Success)
                     {
                         _matchIndex[peer] = Math.Max(_matchIndex[peer], response.MatchIndex);
@@ -456,6 +467,13 @@ public sealed class RaftNode
             _waiters.Remove(index, out var waiter);
             waiter.Done.TrySetResult(null);
         }
+    }
+
+    private bool HasRecentQuorum(DateTime now)
+    {
+        var window = _options.ElectionTimeoutMax;
+        var reachable = 1 + Peers.Count(p => now - _lastContact.GetValueOrDefault(p) <= window);
+        return reachable >= Majority;
     }
 
     private void ResetElectionDeadline()

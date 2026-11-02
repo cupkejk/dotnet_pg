@@ -12,11 +12,13 @@ public sealed class HttpRaftTransport : IRaftTransport
 
     private readonly string _self;
     private readonly IReadOnlyDictionary<string, string> _peerUrls;
+    private readonly NetworkGuard _guard;
 
-    public HttpRaftTransport(string self, IReadOnlyDictionary<string, string> peerUrls)
+    public HttpRaftTransport(string self, IReadOnlyDictionary<string, string> peerUrls, NetworkGuard guard)
     {
         _self = self;
         _peerUrls = peerUrls;
+        _guard = guard;
     }
 
     public Task<VoteResponse?> RequestVoteAsync(string peer, VoteRequest request, CancellationToken ct) =>
@@ -27,6 +29,9 @@ public sealed class HttpRaftTransport : IRaftTransport
 
     private async Task<T?> PostAsync<T>(string peer, string path, object body, CancellationToken ct) where T : class
     {
+        if (_guard.IsBlocked(peer))
+            return null;
+
         using var message = new HttpRequestMessage(HttpMethod.Post, _peerUrls[peer] + path)
         {
             Content = new StringContent(LedgerJson.Serialize(body), Encoding.UTF8, "application/json")

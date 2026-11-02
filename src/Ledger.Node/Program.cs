@@ -26,16 +26,17 @@ using var store = new SqliteStore(options.DatabasePath);
 var ledger = new LedgerService(options.OperatorKey, store);
 ledger.Reset();
 
+var guard = new NetworkGuard();
 var raft = new RaftNode(
     options.Id,
     options.Peers.Keys.ToList(),
     store,
-    new HttpRaftTransport(options.Id, options.Peers),
+    new HttpRaftTransport(options.Id, options.Peers, guard),
     ledger,
     log: message => Console.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [{options.Id}] {message}"));
 
 using var server = new HttpServer(options.Port);
-new NodeApi(options, ledger, store, raft).MapRoutes(server);
+new NodeApi(options, ledger, store, raft, guard).MapRoutes(server);
 
 var peers = options.Peers.Count == 0 ? "none" : string.Join(", ", options.Peers.Select(p => $"{p.Key}={p.Value}"));
 Console.WriteLine($"node {options.Id} listening on {options.Url} (data: {options.DataDir}, peers: {peers})");

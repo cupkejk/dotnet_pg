@@ -136,4 +136,15 @@ public class RaftNodeTests
         await TestCluster.WaitUntilAsync(() =>
             Nodes.All(id => Applied(cluster, id).SequenceEqual(["fresh0", "fresh1", "fresh2"])));
     }
+
+    [Fact]
+    public async Task IsolatedLeaderStepsDown()
+    {
+        await using var cluster = new TestCluster(Nodes);
+        var leader = await cluster.WaitForLeaderAsync();
+
+        cluster.Network.Partition([leader.Id], Nodes.Where(id => id != leader.Id));
+
+        await TestCluster.WaitUntilAsync(() => leader.Role != RaftRole.Leader);
+    }
 }
