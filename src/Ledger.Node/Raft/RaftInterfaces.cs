@@ -18,12 +18,20 @@ public interface IRaftStorage
 
     void SaveVote(long term, string? votedFor);
 
+    /// <summary>Highest index known to be committed; survives restarts.</summary>
+    long LoadCommitIndex();
+
+    void SaveCommitIndex(long index);
+
     long LastIndex();
 
     /// <summary>Term of the entry at index, 0 for index 0.</summary>
     long TermAt(long index);
 
     string HashAt(long index);
+
+    /// <summary>First index at or before upTo whose entry has the given term.</summary>
+    long FirstIndexOfTerm(long term, long upTo);
 
     List<LogEntry> ReadLog(long fromIndex, long toIndex);
 

@@ -74,6 +74,32 @@ public sealed class SqliteStore : IRaftStorage, IDisposable
         }
     }
 
+    public long LoadCommitIndex() => GetMeta("commitIndex") is { } value ? long.Parse(value) : 0;
+
+    public void SaveCommitIndex(long index)
+    {
+        lock (_gate)
+        {
+            using var tx = _db.BeginTransaction();
+            SetMeta("commitIndex", index.ToString(), tx);
+            tx.Commit();
+        }
+    }
+
+    public long FirstIndexOfTerm(long term, long upTo)
+    {
+        lock (_gate)
+        {
+            using var cmd = _db.CreateCommand();
+            cmd.CommandText = """
+                SELECT COALESCE(MAX(idx), 0) + 1 FROM log WHERE term <> $term AND idx <= $upTo
+                """;
+            cmd.Parameters.AddWithValue("$term", term);
+            cmd.Parameters.AddWithValue("$upTo", upTo);
+            return (long)cmd.ExecuteScalar()!;
+        }
+    }
+
     public long TermAt(long index)
     {
         if (index <= 0)

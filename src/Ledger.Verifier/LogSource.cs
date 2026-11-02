@@ -32,7 +32,12 @@ public sealed record DatabaseSource(string Path) : LogSource($"db:{Path}")
         using var db = new SqliteConnection($"Data Source={Path};Mode=ReadOnly");
         db.Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "SELECT idx, term, kind, payload, hash FROM log ORDER BY idx";
+        // Only committed entries are final; an uncommitted tail may still be replaced.
+        cmd.CommandText = """
+            SELECT idx, term, kind, payload, hash FROM log
+            WHERE idx <= COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'commitIndex'), 0)
+            ORDER BY idx
+            """;
         using var reader = cmd.ExecuteReader();
         var entries = new List<LogEntry>();
         while (reader.Read())

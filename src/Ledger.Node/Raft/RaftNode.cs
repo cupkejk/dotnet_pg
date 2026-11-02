@@ -61,6 +61,13 @@ public sealed class RaftNode
         _log = log ?? (_ => { });
         (_currentTerm, _votedFor) = storage.LoadVote();
         ResetElectionDeadline();
+
+        // Committed entries are final, so a restarted node can rebuild its
+        // state at once and then catch up with the rest from the leader.
+        _commitIndex = Math.Min(storage.LoadCommitIndex(), storage.LastIndex());
+        ApplyCommitted();
+        if (_commitIndex > 0)
+            _log($"restored state from {_commitIndex} committed log entries");
     }
 
     public string Id { get; }
@@ -203,8 +210,13 @@ public sealed class RaftNode
             var lastIndex = _storage.LastIndex();
             if (request.PrevLogIndex > lastIndex)
                 return new AppendResponse(_currentTerm, false, 0, lastIndex + 1);
-            if (_storage.TermAt(request.PrevLogIndex) != request.PrevLogTerm)
-                return new AppendResponse(_currentTerm, false, 0, request.PrevLogIndex);
+            var localTerm = _storage.TermAt(request.PrevLogIndex);
+            if (localTerm != request.PrevLogTerm)
+            {
+                // Skip the whole conflicting term instead of going back one entry at a time.
+                var conflictIndex = _storage.FirstIndexOfTerm(localTerm, request.PrevLogIndex);
+                return new AppendResponse(_currentTerm, false, 0, Math.Max(conflictIndex, _commitIndex + 1));
+            }
 
             var toAppend = new List<LogEntry>();
             foreach (var entry in request.Entries)
@@ -230,7 +242,7 @@ public sealed class RaftNode
             var matchIndex = request.PrevLogIndex + request.Entries.Count;
             if (request.LeaderCommit > _commitIndex)
             {
-                _commitIndex = Math.Min(request.LeaderCommit, matchIndex);
+                _commitIndex = Math.Max(_commitIndex, Math.Min(request.LeaderCommit, matchIndex));
                 ApplyCommitted();
             }
             return new AppendResponse(_currentTerm, true, matchIndex, 0);
@@ -425,6 +437,7 @@ public sealed class RaftNode
         if (_lastApplied >= _commitIndex)
             return;
 
+        _storage.SaveCommitIndex(_commitIndex);
         foreach (var entry in _storage.ReadLog(_lastApplied + 1, _commitIndex))
         {
             var result = _stateMachine.Apply(entry);

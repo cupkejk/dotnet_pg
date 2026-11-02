@@ -102,4 +102,38 @@ public class RaftNodeTests
         await TestCluster.WaitUntilAsync(() => Applied(cluster, lagging).Count == 5);
         Assert.Equal(["e0", "e1", "e2", "e3", "e4"], Applied(cluster, lagging));
     }
+
+    [Fact]
+    public async Task RestartedNodeRestoresCommittedStateWithoutLeader()
+    {
+        await using var cluster = new TestCluster(Nodes);
+        var leader = await cluster.WaitForLeaderAsync();
+        for (var i = 0; i < 3; i++)
+            await leader.SubmitAsync(LogEntry.OperationKind, $"e{i}", SubmitTimeout);
+
+        foreach (var id in Nodes)
+            await cluster.StopAsync(id);
+        cluster.Start(leader.Id);
+
+        Assert.Equal(["e0", "e1", "e2"], Applied(cluster, leader.Id));
+    }
+
+    [Fact]
+    public async Task DivergentFollowerLogIsRepaired()
+    {
+        await using var cluster = new TestCluster(Nodes);
+        var oldLeader = await cluster.WaitForLeaderAsync();
+        var others = Nodes.Where(id => id != oldLeader.Id).ToList();
+
+        cluster.Network.Partition([oldLeader.Id], others);
+        for (var i = 0; i < 4; i++)
+            await oldLeader.SubmitAsync(LogEntry.OperationKind, $"stale{i}", TimeSpan.FromMilliseconds(100));
+        var newLeader = await cluster.WaitForLeaderAsync(others);
+        for (var i = 0; i < 3; i++)
+            await newLeader.SubmitAsync(LogEntry.OperationKind, $"fresh{i}", SubmitTimeout);
+
+        cluster.Network.Heal();
+        await TestCluster.WaitUntilAsync(() =>
+            Nodes.All(id => Applied(cluster, id).SequenceEqual(["fresh0", "fresh1", "fresh2"])));
+    }
 }
