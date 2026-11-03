@@ -63,12 +63,13 @@ public sealed class LedgerState
                     return ApplyResult.Reject("asset not found");
                 if (asset.Status == AssetStatus.Redeemed)
                     return ApplyResult.Reject("asset already redeemed");
+                if (op.Nonce != asset.Version)
+                    return ApplyResult.Reject(
+                        $"stale nonce {op.Nonce}, expected {asset.Version}: the asset changed after the operation was signed");
                 if (signer != asset.Owner)
                     return ApplyResult.Reject("signer is not the current owner");
                 if (op.From != asset.Owner)
                     return ApplyResult.Reject("operation sender is not the current owner");
-                if (op.Nonce != asset.Version)
-                    return ApplyResult.Reject($"stale nonce {op.Nonce}, expected {asset.Version}");
                 if (op.Type == OperationType.Transfer)
                 {
                     if (!KeyPair.IsValidPublicKey(op.To))

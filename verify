@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Independent verifier of the signed log. Run ./verify --help for options.
+source "$(dirname "$0")/scripts/common.sh"
+ensure_built
+exec "$BIN_VERIFY" --operator-key "@$OPERATOR_KEY" "$@"

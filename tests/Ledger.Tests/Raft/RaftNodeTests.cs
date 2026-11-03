@@ -147,4 +147,22 @@ public class RaftNodeTests
 
         await TestCluster.WaitUntilAsync(() => leader.Role != RaftRole.Leader);
     }
+
+    [Fact]
+    public async Task ReturningIsolatedFollowerDoesNotDisruptLeader()
+    {
+        await using var cluster = new TestCluster(Nodes);
+        var leader = await cluster.WaitForLeaderAsync();
+        var term = leader.Status().Term;
+        var follower = Nodes.First(id => id != leader.Id);
+
+        cluster.Network.Partition([follower], Nodes.Where(id => id != follower));
+        await Task.Delay(1000);
+        cluster.Network.Heal();
+        await Task.Delay(500);
+
+        Assert.Equal(RaftRole.Leader, leader.Role);
+        Assert.Equal(term, leader.Status().Term);
+        Assert.Equal(term, cluster.Node(follower).Status().Term);
+    }
 }

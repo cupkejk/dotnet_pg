@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Wallet / client CLI. Run ./parking --help for commands.
+source "$(dirname "$0")/scripts/common.sh"
+ensure_built
+exec "$BIN_CLI" "$@"

@@ -9,7 +9,11 @@ public enum RaftRole
     Leader
 }
 
-public sealed record VoteRequest(long Term, string CandidateId, long LastLogIndex, long LastLogTerm);
+/// <summary>
+/// PreVote asks whether the candidate could win an election without changing
+/// any term yet, so an isolated node does not disrupt the cluster when it returns.
+/// </summary>
+public sealed record VoteRequest(long Term, string CandidateId, long LastLogIndex, long LastLogTerm, bool PreVote = false);
 
 public sealed record VoteResponse(long Term, bool Granted);
 

@@ -12,7 +12,7 @@ public sealed class NodeApi
 {
     private const string ForwardedHeader = "X-Forwarded-By";
     private static readonly TimeSpan CommitTimeout = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan LeaderWait = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan LeaderWait = TimeSpan.FromSeconds(8);
     private static readonly HttpClient ForwardClient = new() { Timeout = TimeSpan.FromSeconds(10) };
 
     private readonly NodeOptions _options;
@@ -38,7 +38,7 @@ public sealed class NodeApi
         server.Map("GET", "/assets/{id}/owner", GetOwner);
         server.Map("GET", "/assets/{id}/history", GetHistory);
         server.Map("GET", "/log", GetLog);
-        server.Map("GET", "/status", _ => Response.Ok(_raft.Status()));
+        server.Map("GET", "/status", _ => Response.Ok(Status()));
 
         server.Map("POST", "/raft/vote", r => FromPeer(r, () => _raft.HandleRequestVote(r.ReadJson<VoteRequest>())));
         server.Map("POST", "/raft/append", r => FromPeer(r, () => _raft.HandleAppendEntries(r.ReadJson<AppendRequest>())));
@@ -51,6 +51,24 @@ public sealed class NodeApi
             Console.WriteLine($"[{_options.Id}] partition removed");
             return Response.Ok(new { node = _options.Id, blocked = _guard.Blocked });
         });
+    }
+
+    private NodeStatus Status()
+    {
+        var raft = _raft.Status();
+        return new NodeStatus
+        {
+            NodeId = raft.NodeId,
+            Role = raft.Role.ToString().ToUpperInvariant(),
+            Term = raft.Term,
+            LeaderId = raft.LeaderId,
+            CommitIndex = raft.CommitIndex,
+            LastApplied = raft.LastApplied,
+            LastLogIndex = raft.LastLogIndex,
+            LastLogHash = raft.LastLogHash,
+            Peers = raft.Peers,
+            Blocked = _guard.Blocked
+        };
     }
 
     private Response FromPeer(Request request, Func<object?> handle)
@@ -113,6 +131,8 @@ public sealed class NodeApi
 
     /// <summary>
     /// Clients may talk to any node; followers pass writes on to the current leader.
+    /// If the leader is unknown or unreachable (e.g. right after a crash or a
+    /// partition) the request waits a moment for a new election.
     /// </summary>
     private async Task<Response> ForwardToLeaderAsync(Request request, SignedOperation op)
     {
@@ -120,23 +140,41 @@ public sealed class NodeApi
             return Reply(503, OperationResponse.Failed, op, $"node {_options.Id} is not the leader (request forwarded by {from})");
 
         var deadline = DateTime.UtcNow + LeaderWait;
-        while (_raft.LeaderId is null && _raft.Role != RaftRole.Leader && DateTime.UtcNow < deadline)
-            await Task.Delay(100);
+        var problem = "no leader known (election in progress or no majority reachable)";
+        while (true)
+        {
+            if (_raft.Role == RaftRole.Leader)
+                return await SubmitAsync(request);
 
-        if (_raft.Role == RaftRole.Leader)
-            return await SubmitAsync(request);
+            var leader = _raft.LeaderId;
+            if (leader is not null && _options.Peers.TryGetValue(leader, out var url))
+            {
+                if (_guard.IsBlocked(leader))
+                {
+                    problem = $"leader {leader} is unreachable from node {_options.Id} (partition)";
+                }
+                else
+                {
+                    var forwarded = await TryForwardAsync(url, request.Body);
+                    if (forwarded is not null)
+                        return forwarded;
+                    problem = $"leader {leader} is unreachable from node {_options.Id}";
+                }
+            }
 
-        var leader = _raft.LeaderId;
-        if (leader is null || !_options.Peers.TryGetValue(leader, out var url))
-            return Reply(503, OperationResponse.Failed, op, $"node {_options.Id} does not know a leader (election in progress or no majority)");
-        if (_guard.IsBlocked(leader))
-            return Reply(503, OperationResponse.Failed, op, $"leader {leader} is unreachable from node {_options.Id} (partition)");
+            if (DateTime.UtcNow >= deadline)
+                return Reply(503, OperationResponse.Failed, op, problem);
+            await Task.Delay(200);
+        }
+    }
 
+    private async Task<Response?> TryForwardAsync(string leaderUrl, string body)
+    {
         try
         {
-            using var message = new HttpRequestMessage(HttpMethod.Post, url + "/ops")
+            using var message = new HttpRequestMessage(HttpMethod.Post, leaderUrl + "/ops")
             {
-                Content = new StringContent(request.Body, System.Text.Encoding.UTF8, "application/json")
+                Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json")
             };
             message.Headers.Add(ForwardedHeader, _options.Id);
             using var response = await ForwardClient.SendAsync(message);
@@ -145,7 +183,7 @@ public sealed class NodeApi
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
         {
-            return Reply(503, OperationResponse.Failed, op, $"leader {leader} is unreachable from node {_options.Id}");
+            return null;
         }
     }
 

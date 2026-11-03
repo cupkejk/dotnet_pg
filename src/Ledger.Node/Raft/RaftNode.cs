@@ -33,6 +33,7 @@ public sealed class RaftNode
     private readonly Dictionary<string, long> _matchIndex = new();
     private readonly HashSet<string> _inFlight = new();
     private readonly HashSet<string> _votes = new();
+    private readonly HashSet<string> _preVotes = new();
     private readonly Dictionary<string, DateTime> _lastContact = new();
     private readonly Dictionary<long, (long Term, TaskCompletionSource<ApplyResult?> Done)> _waiters = new();
 
@@ -42,6 +43,7 @@ public sealed class RaftNode
     private long _commitIndex;
     private long _lastApplied;
     private DateTime _electionDeadline;
+    private DateTime _lastLeaderContact = DateTime.MinValue;
     private DateTime _nextHeartbeat;
 
     public RaftNode(
@@ -131,7 +133,7 @@ public sealed class RaftNode
                 }
                 else if (now >= _electionDeadline)
                 {
-                    StartElection();
+                    StartPreVote();
                 }
             }
         }
@@ -178,15 +180,24 @@ public sealed class RaftNode
         {
             if (_stopped)
                 return null;
-            if (request.Term < _currentTerm)
-                return new VoteResponse(_currentTerm, false);
-            if (request.Term > _currentTerm)
-                BecomeFollower(request.Term, null);
 
             var lastIndex = _storage.LastIndex();
             var lastTerm = _storage.TermAt(lastIndex);
             var upToDate = request.LastLogTerm > lastTerm
                 || (request.LastLogTerm == lastTerm && request.LastLogIndex >= lastIndex);
+
+            if (request.PreVote)
+            {
+                // Refuse while a working leader is known; never changes local state.
+                var leaderAlive = Role == RaftRole.Leader
+                    || DateTime.UtcNow - _lastLeaderContact < _options.ElectionTimeoutMin;
+                return new VoteResponse(_currentTerm, request.Term > _currentTerm && upToDate && !leaderAlive);
+            }
+
+            if (request.Term < _currentTerm)
+                return new VoteResponse(_currentTerm, false);
+            if (request.Term > _currentTerm)
+                BecomeFollower(request.Term, null);
 
             if (upToDate && (_votedFor is null || _votedFor == request.CandidateId))
             {
@@ -213,6 +224,7 @@ public sealed class RaftNode
             if (LeaderId != request.LeaderId)
                 _log($"term {_currentTerm}: following leader {request.LeaderId}");
             LeaderId = request.LeaderId;
+            _lastLeaderContact = DateTime.UtcNow;
             ResetElectionDeadline();
 
             var lastIndex = _storage.LastIndex();
@@ -264,6 +276,50 @@ public sealed class RaftNode
         _storage.Append([entry]);
         _waiters[index] = (_currentTerm, new TaskCompletionSource<ApplyResult?>(TaskCreationOptions.RunContinuationsAsynchronously));
         return index;
+    }
+
+    private void StartPreVote()
+    {
+        ResetElectionDeadline();
+        LeaderId = null;
+        _preVotes.Clear();
+        _preVotes.Add(Id);
+        if (_preVotes.Count >= Majority)
+        {
+            StartElection();
+            return;
+        }
+
+        var lastIndex = _storage.LastIndex();
+        var request = new VoteRequest(_currentTerm + 1, Id, lastIndex, _storage.TermAt(lastIndex), PreVote: true);
+        foreach (var peer in Peers)
+            _ = RequestPreVoteAsync(peer, request);
+    }
+
+    private async Task RequestPreVoteAsync(string peer, VoteRequest request)
+    {
+        VoteResponse? response;
+        using (var cts = new CancellationTokenSource(_options.RpcTimeout))
+            response = await Call(() => _transport.RequestVoteAsync(peer, request, cts.Token));
+        if (response is null)
+            return;
+
+        lock (_gate)
+        {
+            if (_stopped || Role == RaftRole.Leader || _currentTerm + 1 != request.Term)
+                return;
+            if (response.Term > _currentTerm)
+            {
+                BecomeFollower(response.Term, null);
+                return;
+            }
+            if (!response.Granted)
+                return;
+
+            _preVotes.Add(peer);
+            if (_preVotes.Count >= Majority)
+                StartElection();
+        }
     }
 
     private void StartElection()

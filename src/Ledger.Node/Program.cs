@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Ledger.Node;
 using Ledger.Node.Http;
 using Ledger.Node.Raft;
@@ -21,6 +22,11 @@ Console.CancelKeyPress += (_, e) =>
     e.Cancel = true;
     cts.Cancel();
 };
+using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
+{
+    context.Cancel = true;
+    cts.Cancel();
+});
 
 using var store = new SqliteStore(options.DatabasePath);
 var ledger = new LedgerService(options.OperatorKey, store);
@@ -41,4 +47,5 @@ new NodeApi(options, ledger, store, raft, guard).MapRoutes(server);
 var peers = options.Peers.Count == 0 ? "none" : string.Join(", ", options.Peers.Select(p => $"{p.Key}={p.Value}"));
 Console.WriteLine($"node {options.Id} listening on {options.Url} (data: {options.DataDir}, peers: {peers})");
 await Task.WhenAll(server.RunAsync(cts.Token), raft.RunAsync(cts.Token));
+Console.WriteLine($"node {options.Id} stopped");
 return 0;

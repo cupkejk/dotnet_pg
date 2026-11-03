@@ -40,12 +40,12 @@ public sealed class TestCluster : IAsyncDisposable
 
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "raft-test-" + Guid.NewGuid());
     private readonly Dictionary<string, Member> _members = new();
-    private readonly Func<IRaftStateMachine> _stateMachineFactory;
+    private readonly Func<SqliteStore, IRaftStateMachine> _stateMachineFactory;
 
-    public TestCluster(IEnumerable<string> ids, Func<IRaftStateMachine>? stateMachineFactory = null)
+    public TestCluster(IEnumerable<string> ids, Func<SqliteStore, IRaftStateMachine>? stateMachineFactory = null)
     {
         Ids = ids.ToList();
-        _stateMachineFactory = stateMachineFactory ?? (() => new RecordingStateMachine());
+        _stateMachineFactory = stateMachineFactory ?? (_ => new RecordingStateMachine());
         foreach (var id in Ids)
             Start(id);
     }
@@ -62,7 +62,7 @@ public sealed class TestCluster : IAsyncDisposable
     public void Start(string id)
     {
         var store = new SqliteStore(Path.Combine(_dir, id, "ledger.db"));
-        var stateMachine = _stateMachineFactory();
+        var stateMachine = _stateMachineFactory(store);
         var node = new RaftNode(id, Ids.Where(p => p != id).ToList(), store,
             Network.TransportFor(id), stateMachine, FastOptions);
         var cts = new CancellationTokenSource();
