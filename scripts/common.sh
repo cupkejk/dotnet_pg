@@ -54,8 +54,19 @@ start_node() {
     nohup "$BIN_NODE" --id "$id" --port "${PORTS[$id]}" --data "$DATA/$id" \
         --operator-key "@$OPERATOR_KEY" --peers "$(peers_of "$id")" \
         >> "$DATA/logs/$id.log" 2>&1 < /dev/null &
-    echo $! > "$(pid_file "$id")"
-    echo "node $id started on $(node_url "$id") (pid $!, log data/logs/$id.log)"
+    local pid=$!
+    echo "$pid" > "$(pid_file "$id")"
+    for _ in $(seq 50); do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            rm -f "$(pid_file "$id")"
+            echo "node $id failed to start, last log lines:" >&2
+            tail -n 5 "$DATA/logs/$id.log" >&2
+            exit 1
+        fi
+        curl -sf "$(node_url "$id")/status" 2>/dev/null | grep -q "\"nodeId\": \"$id\"" && break
+        sleep 0.1
+    done
+    echo "node $id started on $(node_url "$id") (pid $pid, log data/logs/$id.log)"
 }
 
 stop_node() {

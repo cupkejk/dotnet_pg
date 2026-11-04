@@ -42,9 +42,13 @@ public sealed class HttpServer : IDisposable
     public void Map(string method, string pattern, Func<Request, Response> handler) =>
         Map(method, pattern, r => Task.FromResult(handler(r)));
 
+    /// <summary>Binds the port; throws HttpListenerException when it is already taken.</summary>
+    public void Start() => _listener.Start();
+
     public async Task RunAsync(CancellationToken ct)
     {
-        _listener.Start();
+        if (!_listener.IsListening)
+            _listener.Start();
         using var registration = ct.Register(() => _listener.Stop());
         while (!ct.IsCancellationRequested)
         {
