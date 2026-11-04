@@ -1,10 +1,12 @@
+using System.Security.Cryptography;
 using Ledger.Core.Crypto;
 
 namespace Ledger.Core.Wallet;
 
 /// <summary>
 /// User side key storage. Private keys live only in files in the user's
-/// wallet directory (default ~/.parking-wallet); nodes only ever see public keys.
+/// wallet directory (default ~/.parking-wallet), encrypted with the user's
+/// password; nodes only ever see public keys.
 /// </summary>
 public sealed class WalletStore
 {
@@ -24,14 +26,18 @@ public sealed class WalletStore
 
     public bool Exists(string name) => File.Exists(KeyPath(name));
 
-    public string Create(string name)
+    public const int MinPasswordLength = 4;
+
+    public string Create(string name, string password)
     {
         if (Exists(name))
             throw new InvalidOperationException($"wallet '{name}' already exists");
+        if (password.Length < MinPasswordLength)
+            throw new InvalidOperationException($"password must have at least {MinPasswordLength} characters");
 
         System.IO.Directory.CreateDirectory(Directory);
         using var key = KeyPair.Generate();
-        var file = new WalletFile(Normalize(name), key.PublicKey, key.ExportPrivateKey());
+        var file = new WalletFile(Normalize(name), key.PublicKey, key.ExportEncryptedPrivateKey(password));
         var path = KeyPath(name);
         File.WriteAllText(path, LedgerJson.Serialize(file, indented: true));
         if (!OperatingSystem.IsWindows())
@@ -39,7 +45,18 @@ public sealed class WalletStore
         return path;
     }
 
-    public KeyPair Load(string name) => KeyPair.FromPrivateKey(Read(name).PrivateKey);
+    public KeyPair Load(string name, string password)
+    {
+        var file = Read(name);
+        try
+        {
+            return KeyPair.FromEncryptedPrivateKey(file.EncryptedPrivateKey, password);
+        }
+        catch (CryptographicException)
+        {
+            throw new InvalidOperationException($"wrong password for wallet '{file.Name}'");
+        }
+    }
 
     public string PublicKey(string name) => Read(name).PublicKey;
 
@@ -107,5 +124,5 @@ public sealed class WalletStore
 
     private static string Normalize(string name) => name.Trim().ToLowerInvariant();
 
-    private sealed record WalletFile(string Name, string PublicKey, string PrivateKey);
+    private sealed record WalletFile(string Name, string PublicKey, string EncryptedPrivateKey);
 }

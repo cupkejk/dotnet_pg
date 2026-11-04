@@ -32,6 +32,20 @@ public sealed class KeyPair : IDisposable
 
     public string ExportPrivateKey() => Convert.ToBase64String(_ecdsa.ExportPkcs8PrivateKey());
 
+    /// <summary>Private key as encrypted PKCS#8 (AES-256, key derived from the password with PBKDF2).</summary>
+    public string ExportEncryptedPrivateKey(string password) =>
+        Convert.ToBase64String(_ecdsa.ExportEncryptedPkcs8PrivateKey(password, EncryptionParameters));
+
+    public static KeyPair FromEncryptedPrivateKey(string encryptedPkcs8Base64, string password)
+    {
+        var ecdsa = ECDsa.Create();
+        ecdsa.ImportEncryptedPkcs8PrivateKey(password, Convert.FromBase64String(encryptedPkcs8Base64), out _);
+        return new KeyPair(ecdsa);
+    }
+
+    private static readonly PbeParameters EncryptionParameters =
+        new(PbeEncryptionAlgorithm.Aes256Cbc, HashAlgorithmName.SHA256, iterationCount: 200_000);
+
     public string Sign(byte[] data) =>
         Convert.ToBase64String(_ecdsa.SignData(data, HashAlgorithmName.SHA256, SignatureFormat));
 

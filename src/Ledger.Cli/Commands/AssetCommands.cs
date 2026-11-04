@@ -156,7 +156,7 @@ public sealed class AssetCommands(WalletStore wallet, NodeClient node)
 
         var signer = args.Get("as") ?? defaultSigner
             ?? throw new CliException("missing option --as <user>");
-        using var key = wallet.Load(signer);
+        using var key = wallet.Load(signer, Passwords.Get(signer));
         return SignedOperation.Sign(op, key);
     }
 }

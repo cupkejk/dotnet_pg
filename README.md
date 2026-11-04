@@ -70,7 +70,7 @@ scripts/build.sh            # kompilacja (Release)
 dotnet test                 # testy jednostkowe i testy klastra
 
 scripts/reset.sh            # czysty stan: usuwa dane węzłów (klucze w portfelu zostają)
-scripts/setup-users.sh      # klucze: operator, alice, bob, charlie + data/operator.pub
+scripts/setup-users.sh      # klucze: operator, alice, bob, charlie (pyta o hasło każdego) + data/operator.pub
 scripts/start-cluster.sh    # uruchamia węzły A, B, C i czeka na wybór lidera
 ./parking cluster           # stan klastra: rola, term, lider, commit, hash logu
 ```
@@ -124,6 +124,11 @@ np. brak większości).
 ./parking transfer A2 --from alice --as charlie --to bob   # podpis innego użytkownika
 ```
 
+Klucz prywatny każdego użytkownika jest zapisany w portfelu zaszyfrowany jego hasłem
+(PKCS#8, AES-256, PBKDF2-SHA256). Klient pyta o hasło przy każdym podpisie. W skryptach
+hasło można podać zmienną `PARKING_PASSWORD_<UŻYTKOWNIK>`, np. `PARKING_PASSWORD_ALICE`.
+`scripts/demo.sh` używa haseł demonstracyjnych (`alice-demo-pass` itd.), o ile te zmienne nie są ustawione.
+
 Katalog portfela można zmienić zmienną `PARKING_WALLET` albo opcją `--wallet`, a katalog danych
 węzłów zmienną `PARKING_DATA`.
 
@@ -161,7 +166,7 @@ nowego właściciela, a T14 wymaga stanu początkowego „A5 → Alice” na wsz
 | R2 | `GET /assets/{id}/owner`, `./parking owner` | `Node/NodeApi.cs` |
 | R3, R4 | transfer wymaga podpisu aktualnego właściciela; odrzucony nie zmienia stanu | `LedgerState.Validate` |
 | R5, R6 | `REDEEM` zmienia status i zachowuje właściciela; dla `REDEEMED` każda operacja jest odrzucana | `LedgerState` |
-| R7 | podpis ECDSA P-256 nad kanoniczną treścią operacji; klucz prywatny tylko w pliku portfela użytkownika (`~/.parking-wallet/<user>.key.json`), węzły znają wyłącznie klucze publiczne | `Core/Crypto/KeyPair.cs`, `Core/Domain/SignedOperation.cs`, `Core/Wallet/WalletStore.cs` |
+| R7 | podpis ECDSA P-256 nad kanoniczną treścią operacji; klucz prywatny tylko w pliku portfela użytkownika (`~/.parking-wallet/<user>.key.json`), zaszyfrowany hasłem użytkownika, więc bez hasła nie odczyta go nawet administrator maszyny; węzły znają wyłącznie klucze publiczne | `Core/Crypto/KeyPair.cs`, `Core/Domain/SignedOperation.cs`, `Core/Wallet/WalletStore.cs` |
 | R8 | każda operacja ma unikalne `opId` i `nonce` równy wersji aktywa; powtórka jest odrzucana | `LedgerState.Validate` |
 | R9 | historia: typ, id aktywa, nadawca, odbiorca, podpisujący, `opId`, indeks logu | `Core/State/HistoryEntry.cs`, `GET /assets/{id}/history` |
 | R10 | `Ledger.Verifier` czyta surowy podpisany log (z pliku bazy dowolnego węzła, eksportu JSON albo `GET /log`), sprawdza łańcuch hashy SHA-256 i każdy podpis, po czym sam odtwarza stan. Nie korzysta z tabel stanu węzła | `src/Ledger.Verifier` |

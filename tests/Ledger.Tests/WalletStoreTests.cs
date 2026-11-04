@@ -16,9 +16,9 @@ public class WalletStoreTests : IDisposable
     public void CreatedKeyCanBeLoadedAndResolved()
     {
         var wallet = new WalletStore(_dir);
-        wallet.Create("Alice");
+        wallet.Create("Alice", "secret-a");
 
-        using var key = wallet.Load("alice");
+        using var key = wallet.Load("alice", "secret-a");
 
         Assert.Equal(wallet.PublicKey("alice"), key.PublicKey);
         Assert.Equal("alice", wallet.NameOf(key.PublicKey));
@@ -26,11 +26,30 @@ public class WalletStoreTests : IDisposable
     }
 
     [Fact]
+    public void WrongPasswordIsRejected()
+    {
+        var wallet = new WalletStore(_dir);
+        wallet.Create("alice", "secret-a");
+
+        Assert.Throws<InvalidOperationException>(() => wallet.Load("alice", "secret-b"));
+    }
+
+    [Fact]
+    public void KeyFileDoesNotContainPlainPrivateKey()
+    {
+        var wallet = new WalletStore(_dir);
+        var path = wallet.Create("alice", "secret-a");
+        using var key = wallet.Load("alice", "secret-a");
+
+        Assert.DoesNotContain(key.ExportPrivateKey(), File.ReadAllText(path));
+    }
+
+    [Fact]
     public void CannotOverwriteExistingWallet()
     {
         var wallet = new WalletStore(_dir);
-        wallet.Create("bob");
+        wallet.Create("bob", "secret-b");
 
-        Assert.Throws<InvalidOperationException>(() => wallet.Create("bob"));
+        Assert.Throws<InvalidOperationException>(() => wallet.Create("bob", "other"));
     }
 }

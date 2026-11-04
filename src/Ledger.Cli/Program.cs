@@ -6,7 +6,8 @@ const string Usage = """
     parking - parking reservation wallet
 
     wallet:
-      parking keygen <name>          create a key pair for a user (alice, bob, charlie, operator)
+      parking keygen <name>          create a key pair for a user (alice, bob, charlie, operator);
+                                     the private key is stored encrypted with the user's password
       parking keys                   list local wallets
       parking pubkey <name>          print the public key of a user
 
@@ -38,6 +39,9 @@ const string Usage = """
     common options:
       --wallet <dir>                 wallet directory (default: $PARKING_WALLET or ~/.parking-wallet)
       --node <url>                   node to talk to (default: $PARKING_NODE or http://127.0.0.1:5001)
+
+    passwords are typed when needed, or read from PARKING_PASSWORD_<USER>
+    (e.g. PARKING_PASSWORD_ALICE) in scripts
     """;
 
 try

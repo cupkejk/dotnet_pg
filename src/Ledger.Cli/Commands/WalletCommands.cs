@@ -8,10 +8,12 @@ public static class WalletCommands
     public static int Keygen(WalletStore wallet, CliArgs args)
     {
         var name = args.Arg(1, "user name");
-        var path = wallet.Create(name);
+        if (wallet.Exists(name))
+            throw new CliException($"wallet '{name}' already exists");
+        var path = wallet.Create(name, Passwords.Get(name, confirm: true));
         var publicKey = wallet.PublicKey(name);
         Console.WriteLine($"created wallet '{name}'");
-        Console.WriteLine($"  private key file: {path}");
+        Console.WriteLine($"  private key file: {path} (encrypted with the password)");
         Console.WriteLine($"  fingerprint:      {KeyPair.Fingerprint(publicKey)}");
         Console.WriteLine($"  public key:       {publicKey}");
         return 0;

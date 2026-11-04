@@ -12,6 +12,13 @@ URL_A=$(node_url A)
 URL_B=$(node_url B)
 URL_C=$(node_url C)
 
+# Each user normally types their own password; for an unattended run the demo
+# uses these unless PARKING_PASSWORD_<USER> is already set.
+for user in OPERATOR ALICE BOB CHARLIE; do
+    var="PARKING_PASSWORD_$user"
+    [[ -n ${!var:-} ]] || export "$var=${user,,}-demo-pass"
+done
+
 header() {
     echo
     echo "=================================================================="
@@ -62,7 +69,9 @@ run show A1
 
 header "T7  Autoryzacja kryptograficzna (A2)"
 run issue --to alice --spot P-21 --date 2026-11-06 --label A2
-note "klucz prywatny Alice (tylko po stronie uzytkownika): $WALLET/alice.key.json"
+note "klucz prywatny Alice (tylko po stronie uzytkownika, zaszyfrowany jej haslem): $WALLET/alice.key.json"
+cat "$WALLET/alice.key.json"
+echo
 note "wezly znaja tylko klucze publiczne; podpis sprawdza src/Ledger.Core/State/LedgerState.cs (Validate)"
 note "1) transfer A2 -> Bob bez podpisu"
 run transfer A2 --from alice --to bob --unsigned
