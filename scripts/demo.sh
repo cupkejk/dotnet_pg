@@ -96,9 +96,15 @@ run redeem A3 --as charlie
 run history A3
 
 header "T10 Niezalezna weryfikacja A3 (bez API wezlow)"
-note "weryfikator czyta podpisany log z pliku bazy wezla C, sprawdza lancuch hashy i podpisy, odtwarza stan"
-echo "\$ ./verify --db data/C/ledger.db --asset A3"
-"$BIN_VERIFY" --operator-key "@$OPERATOR_KEY" --db "$DATA/C/ledger.db" --asset A3 || true
+note "frontend (./parking) nie jest uzywany; weryfikator czyta podpisany log z plikow baz wszystkich wezlow,"
+note "sprawdza lancuch hashy i kazdy podpis, sam odtwarza stan i porownuje zrodla miedzy soba"
+echo "\$ ./verify --db data/A/ledger.db,data/B/ledger.db,data/C/ledger.db --asset A3 --save data/ops/t10-log.json"
+"$BIN_VERIFY" --operator-key "@$OPERATOR_KEY" --db "$DATA/A/ledger.db,$DATA/B/ledger.db,$DATA/C/ledger.db" \
+    --asset A3 --save "$OPS/t10-log.json" || true
+note "kontrola: zmiana jednego wpisu w zapisanym logu (REDEEM -> TRANSFER) jest wykrywana"
+sed 's/\\"REDEEM\\"/\\"TRANSFER\\"/' "$OPS/t10-log.json" > "$OPS/t10-tampered.json"
+echo "\$ ./verify --file data/ops/t10-tampered.json --asset A3"
+"$BIN_VERIFY" --operator-key "@$OPERATOR_KEY" --file "$OPS/t10-tampered.json" --asset A3 | grep -E "source|hash chain" || true
 
 header "T11 Replikacja: A4 -> Alice, transfer Alice -> Bob przez wezel A"
 run issue --to alice --spot P-09 --date 2026-11-08 --label A4 --node "$URL_A"

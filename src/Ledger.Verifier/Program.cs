@@ -1,4 +1,6 @@
+using Ledger.Core;
 using Ledger.Core.Crypto;
+using Ledger.Core.Log;
 using Ledger.Core.Wallet;
 using Ledger.Verifier;
 
@@ -10,14 +12,17 @@ const string Usage = """
       Ledger.Verifier --node http://127.0.0.1:5003 [--asset A3]
       Ledger.Verifier --file log.json [--asset A3]
 
-    sources can be repeated or comma separated (--db data/B/ledger.db,data/C/ledger.db);
-    the results of all sources are compared.
+    sources can be repeated or comma separated (--db data/A/ledger.db,data/B/ledger.db,data/C/ledger.db);
+    all sources are compared: a source whose log is shorter than the longest valid one
+    is reported as BEHIND (lagging or truncated), a different history as DIVERGED.
 
     options:
       --operator-key <key|@file>   trusted public key of the parking operator
                                    (default: public key of 'operator' in the wallet)
       --asset <id|label>           print state and history of one reservation
       --wallet <dir>               wallet used for names and labels only (public data)
+      --save <file>                write the log of the first source to a JSON file
+                                   (it can be checked later with --file)
     """;
 
 var options = new Dictionary<string, List<string>>();
@@ -71,6 +76,7 @@ var assetId = assetArg is null ? null : wallet.ResolveAsset(assetArg);
 
 Console.WriteLine($"trusted operator key: {KeyPair.Fingerprint(operatorKey)}");
 var results = new List<(LogSource Source, VerificationReport Report)>();
+List<LogEntry>? savedLog = null;
 var ok = true;
 foreach (var source in sources)
 {
@@ -79,7 +85,9 @@ foreach (var source in sources)
     VerificationReport report;
     try
     {
-        report = LogVerifier.Verify(await source.ReadAsync(), operatorKey);
+        var entries = await source.ReadAsync();
+        savedLog ??= entries;
+        report = LogVerifier.Verify(entries, operatorKey);
     }
     catch (Exception e)
     {
@@ -118,11 +126,31 @@ foreach (var source in sources)
 if (results.Count > 1)
 {
     Console.WriteLine();
-    var agree = assetId is null
-        ? results.Select(r => r.Report.HeadHash).Distinct().Count() == 1
-        : results.Select(r => r.Report.State.Get(assetId) is { } a ? $"{a.Owner}|{a.Status}" : "missing").Distinct().Count() == 1;
+    Console.WriteLine("comparison of sources:");
+    var (canonical, comparisons) = LogVerifier.Compare(results.Select(r => r.Report).ToList());
+    foreach (var c in comparisons)
+    {
+        var text = c.Agreement switch
+        {
+            Agreement.InSync => "same log as the longest valid source",
+            Agreement.Behind => $"BEHIND: {c.Detail} entries missing at the end (lagging or truncated)",
+            Agreement.Diverged => $"DIVERGED: different history from index {c.Detail}",
+            _ => "INVALID: hash chain broken"
+        };
+        Console.WriteLine($"  {results[c.Source].Source.Name}: {text}");
+    }
+
+    var agree = comparisons.All(c => c.Agreement == Agreement.InSync);
     Console.WriteLine(agree ? "all sources agree" : "SOURCES DISAGREE");
+    if (!agree && canonical >= 0 && assetId is not null && results[canonical].Report.State.Get(assetId) is { } best)
+        Console.WriteLine($"longest valid log ({results[canonical].Source.Name}): {Label(assetId)} owner {wallet.Describe(best.Owner)}, {best.Status.ToString().ToUpperInvariant()}");
     ok &= agree;
+}
+
+if (options.GetValueOrDefault("save")?.FirstOrDefault() is { } savePath && savedLog is not null)
+{
+    await File.WriteAllTextAsync(savePath, LedgerJson.Serialize(savedLog, indented: true));
+    Console.WriteLine($"verified log of {sources[0].Name} saved to {savePath}");
 }
 
 return ok ? 0 : 1;

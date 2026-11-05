@@ -149,7 +149,7 @@ więc powiązanie etykieta → UUID widać w każdym wyniku.
 | T7 | `issue --to alice --label A2`; `transfer A2 --from alice --to bob --unsigned`; `transfer A2 --from alice --as charlie --to bob`; `sign transfer A2 --as alice --to bob --out t7.json`; `submit t7.json` | dwa REJECTED (A2 u alice), potem SUCCESS (A2 u boba) |
 | T8 | `./parking submit t7.json` | REJECTED (replay), A2 nadal u boba |
 | T9 | `issue --to alice --label A3`; `transfer A3 --as alice --to bob`; `transfer A3 --as bob --to charlie`; `redeem A3 --as charlie`; `history A3` | 4 wpisy w kolejności, charlie, REDEEMED |
-| T10 | `./verify --db data/C/ledger.db --asset A3` | weryfikator potwierdza charlie, REDEEMED |
+| T10 | `./verify --db data/A/ledger.db,data/B/ledger.db,data/C/ledger.db --asset A3` | każde źródło: łańcuch VALID, charlie, REDEEMED; „all sources agree” |
 | T11 | `issue --to alice --label A4 --node :5001`; `transfer A4 --as alice --to bob --node :5001`; `show A4 --node :5002`; `show A4 --node :5003` | B i C: bob, ACTIVE |
 | T12 | `scripts/stop-node.sh A --kill`; `transfer A4 --as bob --to charlie --node :5002`; `show A4 --node :5003`; `scripts/start-node.sh A`; `show A4 --node :5001` | SUCCESS mimo awarii; A po restarcie: charlie, ACTIVE |
 | T13 | `issue --to alice --label A5`; `sign transfer A5 --as alice --to bob --out t1.json`; `sign transfer A5 --as alice --to charlie --out t2.json`; `submit t1.json --node :5001` i równolegle `submit t2.json --node :5002` | dokładnie jedna SUCCESS, druga REJECTED (stale nonce) |
@@ -169,7 +169,7 @@ nowego właściciela, a T14 wymaga stanu początkowego „A5 → Alice” na wsz
 | R7 | podpis ECDSA P-256 nad kanoniczną treścią operacji; klucz prywatny tylko w pliku portfela użytkownika (`~/.parking-wallet/<user>.key.json`), zaszyfrowany hasłem użytkownika, więc bez hasła nie odczyta go nawet administrator maszyny; węzły znają wyłącznie klucze publiczne | `Core/Crypto/KeyPair.cs`, `Core/Domain/SignedOperation.cs`, `Core/Wallet/WalletStore.cs` |
 | R8 | każda operacja ma unikalne `opId` i `nonce` równy wersji aktywa; powtórka jest odrzucana | `LedgerState.Validate` |
 | R9 | historia: typ, id aktywa, nadawca, odbiorca, podpisujący, `opId`, indeks logu | `Core/State/HistoryEntry.cs`, `GET /assets/{id}/history` |
-| R10 | `Ledger.Verifier` czyta surowy podpisany log (z pliku bazy dowolnego węzła, eksportu JSON albo `GET /log`), sprawdza łańcuch hashy SHA-256 i każdy podpis, po czym sam odtwarza stan. Nie korzysta z tabel stanu węzła | `src/Ledger.Verifier` |
+| R10 | `Ledger.Verifier` czyta surowy podpisany log (z plików baz węzłów, wyeksportowanego pliku JSON albo `GET /log`), sprawdza łańcuch hashy SHA-256 i każdy podpis, po czym sam odtwarza stan. Nie korzysta z tabel stanu węzła. Przy kilku źródłach porównuje je: log zmieniony jest `INVALID`, krótszy (zaległy albo obcięty, np. bez ostatniego REDEEM) jest `BEHIND`, a inna historia jest `DIVERGED` | `src/Ledger.Verifier` |
 | R11 | 3 węzły, każdy z własnym plikiem SQLite i własnym API; log replikowany przez Raft | `Node/Raft/RaftNode.cs`, `Node/Storage/SqliteStore.cs` |
 | R12 | awaria jednego węzła nie blokuje większości (2/3); po restarcie węzeł odtwarza zatwierdzony stan z dysku i automatycznie dogania lidera (AppendEntries z cofaniem po konflikcie) | `RaftNode`, `scripts/stop-node.sh`, `scripts/start-node.sh` |
 | R13 | konfliktujące operacje mają ten sam nonce; log Raft ustala jedną kolejność, więc pierwsza zatwierdzona wygrywa, a druga jest deterministycznie odrzucana na każdym węźle | `LedgerState.Validate`, `RaftNode.SubmitAsync` |
@@ -178,6 +178,10 @@ nowego właściciela, a T14 wymaga stanu początkowego „A5 → Alice” na wsz
 Wszystkie mechanizmy (replikacja, wybór lidera, zatwierdzanie większością, synchronizacja,
 rozstrzyganie konfliktów) są zaimplementowane w tym repozytorium, bez zewnętrznych bibliotek
 konsensusu. Jedyna zależność zewnętrzna to `Microsoft.Data.Sqlite`.
+
+Weryfikator może też zapisać log do pliku (`--save log.json`) i sprawdzić go później bez dostępu
+do węzłów (`--file log.json`). `scripts/demo.sh` pokazuje w T10, że ręczna zmiana jednego wpisu
+w takim pliku daje `hash chain: BROKEN`.
 
 Partycja jest symulowana w warstwie sieciowej węzła (`POST /admin/partition`): węzeł odrzuca
 ruch Raft i przekazywane żądania od zablokowanych węzłów i sam do nich nie wysyła.
